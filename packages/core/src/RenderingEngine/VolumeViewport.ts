@@ -3,6 +3,7 @@ import vtkPlane from '@kitware/vtk.js/Common/DataModel/Plane';
 import type vtkVolume from '@kitware/vtk.js/Rendering/Core/Volume';
 
 import cache from '../cache/cache';
+import { coreLog } from '../utilities/logger';
 import { EPSILON, MPR_CAMERA_VALUES, RENDERING_DEFAULTS } from '../constants';
 import type { BlendModes } from '../enums';
 import { OrientationAxis, Events } from '../enums';
@@ -17,17 +18,11 @@ import type {
   ViewReferenceSpecifier,
 } from '../types';
 import type { ViewportInput } from '../types/IViewport';
-import { actorIsA, isImageActor } from '../utilities/actorCheck';
+import { actorIsA } from '../utilities/actorCheck';
 import getClosestImageId from '../utilities/getClosestImageId';
-import getSliceRange from '../utilities/getSliceRange';
-import getSpacingInNormalDirection from '../utilities/getSpacingInNormalDirection';
-import snapFocalPointToSlice from '../utilities/snapFocalPointToSlice';
 import triggerEvent from '../utilities/triggerEvent';
 
 import BaseVolumeViewport from './BaseVolumeViewport';
-import setDefaultVolumeVOI from './helpers/setDefaultVolumeVOI';
-import { setTransferFunctionNodes } from '../utilities/transferFunctionUtils';
-import type { ImageActor } from '../types/IActor';
 import getImageSliceDataForVolumeViewport from '../utilities/getImageSliceDataForVolumeViewport';
 import { transformCanvasToIJK } from '../utilities/transformCanvasToIJK';
 import { transformIJKToCanvas } from '../utilities/transformIJKToCanvas';
@@ -37,6 +32,10 @@ import {
   calculateCameraPosition,
   getCameraVectors,
 } from './helpers/getCameraVectors';
+import {
+  getPlanarVolumeSliceNavigationState,
+  getPlanarVolumeSlicePoint,
+} from './helpers/planarVolumeRendering';
 
 /**
  * An object representing a VolumeViewport. VolumeViewports are used to render
@@ -47,6 +46,8 @@ import {
  * For setting volumes on viewports you need to use addVolumesToViewports
  * which will add volumes to the specified viewports.
  */
+const log = coreLog.getLogger('RenderingEngine', 'VolumeViewport');
+
 class VolumeViewport extends BaseVolumeViewport {
   private _useAcquisitionPlaneForViewPlane = false;
   constructor(props: ViewportInput) {
@@ -268,7 +269,7 @@ class VolumeViewport extends BaseVolumeViewport {
     const activeCamera = this.getVtkActiveCamera();
 
     if (!activeCamera) {
-      console.warn('No active camera found');
+      log.warn('No active camera found');
       return;
     }
 
@@ -414,12 +415,20 @@ class VolumeViewport extends BaseVolumeViewport {
       resetToCenter = true,
       suppressEvents = false,
       resetOrientation = true,
+      resetAspectRatio = true,
+      storeAsInitialCamera = true,
     } = options || {};
     const { orientation } = this.viewportProperties;
     if (orientation && resetOrientation) {
       this.applyViewOrientation(orientation, false);
     }
-    super.resetCamera({ resetPan, resetZoom, resetToCenter });
+    super.resetCamera({
+      resetPan,
+      resetZoom,
+      resetToCenter,
+      resetAspectRatio,
+      storeAsInitialCamera,
+    });
 
     const activeCamera = this.getVtkActiveCamera();
     const viewPlaneNormal = activeCamera.getViewPlaneNormal() as Point3;
@@ -496,7 +505,7 @@ class VolumeViewport extends BaseVolumeViewport {
   public setSlabThickness(slabThickness: number, filterActorUIDs = []): void {
     if (slabThickness < 0.1) {
       // Cannot render zero thickness
-      slabThickness = 0.1;
+      slabThickness = RENDERING_DEFAULTS.MINIMUM_SLAB_THICKNESS;
     }
 
     let actorEntries = this.getActors();
@@ -789,7 +798,9 @@ class VolumeViewport extends BaseVolumeViewport {
   ): ViewReference {
     const viewRef = super.getViewReference(viewRefSpecifier);
     if (!viewRef?.volumeId) {
-      return;
+      // A frame-of-reference-only reference deliberately has no volumeId, so
+      // no specific volume can safely supply a referencedImageId.
+      return viewRef;
     }
     const volume = cache.getVolume(viewRef.volumeId);
     viewRef.referencedImageId = getClosestImageId(
@@ -800,19 +811,18 @@ class VolumeViewport extends BaseVolumeViewport {
     return viewRef;
   }
   /**
-   * Reset the viewport properties to the default values
+   * Reset the viewport properties to the default values. The VOI_MODIFIED
+   * event fires before the call returns, except for a volume without VOI
+   * metadata (refer to _resetVolumeVOI).
    *
-
    * @param volumeId - Optional volume ID to specify which volume properties to reset.
    * If not provided, it will reset the properties of the default actor.
-   *
-   * @returns void
    */
   public resetProperties(volumeId?: string): void {
     this._resetProperties(volumeId);
   }
 
-  private _resetProperties(volumeId?: string) {
+  private _resetProperties(volumeId?: string): void {
     // Get the actor based on the volumeId if provided, otherwise use the default actor.
     const volumeActor = volumeId
       ? this.getActor(volumeId)
@@ -836,35 +846,20 @@ class VolumeViewport extends BaseVolumeViewport {
         `imageVolume with id: ${volumeId} does not exist in cache`
       );
     }
-    setDefaultVolumeVOI(volumeActor.actor as vtkVolume, imageVolume);
-
-    if (isImageActor(volumeActor)) {
-      const transferFunction = (volumeActor.actor as ImageActor)
-        .getProperty()
-        .getRGBTransferFunction(0);
-
-      setTransferFunctionNodes(
-        transferFunction,
-        this.initialTransferFunctionNodes
-      );
-    }
-
-    const eventDetails = {
-      ...super.getVOIModifiedEventDetail(volumeId),
-    };
-
     const resetPan = true;
     const resetZoom = true;
     const resetToCenter = true;
     const resetCameraRotation = true;
+    const resetAspectRatio = true;
     this.resetCamera({
       resetPan,
       resetZoom,
       resetToCenter,
       resetCameraRotation,
+      resetAspectRatio,
     });
 
-    triggerEvent(this.element, Events.VOI_MODIFIED, eventDetails);
+    this._resetVolumeVOI(volumeActor, volumeId, imageVolume);
   }
 
   /**
@@ -918,7 +913,7 @@ class VolumeViewport extends BaseVolumeViewport {
     const actorEntry = this.getDefaultActor();
 
     if (!actorEntry?.actor) {
-      console.warn('No image data found for calculating vtkPlanes.');
+      log.warn('No image data found for calculating vtkPlanes.');
       return [];
     }
 
@@ -927,15 +922,16 @@ class VolumeViewport extends BaseVolumeViewport {
 
     const camera = this.getCamera();
     const { focalPoint, position, viewPlaneNormal } = camera;
-    const spacingInNormalDirection = getSpacingInNormalDirection(
-      imageVolume,
-      viewPlaneNormal
-    );
-    const sliceRange = getSliceRange(
-      actorEntry.actor as vtkVolume,
-      viewPlaneNormal,
-      focalPoint
-    );
+    const { currentSliceIndex, sliceRange, spacingInNormalDirection } =
+      getPlanarVolumeSliceNavigationState({
+        actor: actorEntry.actor as vtkVolume,
+        camera: {
+          focalPoint,
+          position,
+          viewPlaneNormal,
+        },
+        imageVolume,
+      });
 
     // calculate the number of slices that is possible to visit
     // in the direction of the view back and forward
@@ -947,18 +943,19 @@ class VolumeViewport extends BaseVolumeViewport {
       (sliceRange.max - sliceRange.current) / spacingInNormalDirection
     );
 
-    const currentSliceIndex = this.getSliceIndex();
     const focalPoints = [];
 
     for (let i = -numSlicesBackward; i <= numSlicesForward; i++) {
-      const { newFocalPoint: point } = snapFocalPointToSlice(
-        focalPoint,
-        position,
+      const { newFocalPoint: point } = getPlanarVolumeSlicePoint({
+        camera: {
+          focalPoint,
+          position,
+          viewPlaneNormal,
+        },
+        delta: i,
         sliceRange,
-        viewPlaneNormal,
         spacingInNormalDirection,
-        i
-      );
+      });
 
       focalPoints.push({ sliceIndex: currentSliceIndex + i, point });
     }

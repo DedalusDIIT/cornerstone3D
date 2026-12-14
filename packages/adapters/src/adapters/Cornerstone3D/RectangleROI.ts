@@ -1,9 +1,10 @@
-import { utilities } from 'dcmjs';
+import { utilities } from '@dcmjs-org/dcmjs';
 
 import { toScoords } from '../helpers';
 import MeasurementReport from './MeasurementReport';
 import BaseAdapter3D from './BaseAdapter3D';
 import { extractAllNUMGroups, restoreAdditionalMetrics } from './metricHandler';
+import { mapUnitToUCUM } from './unitMapper';
 
 const { Polyline: TID300Polyline } = utilities.TID300;
 
@@ -30,7 +31,7 @@ export class RectangleROI extends BaseAdapter3D {
     sopInstanceUIDToImageIdMap,
     metadata
   ) {
-    const { state, worldCoords, referencedImageId, ReferencedFrameNumber } =
+    const { state, worldCoords, statsTargetId, ReferencedFrameNumber } =
       MeasurementReport.getSetupMeasurementData(
         MeasurementGroup,
         sopInstanceUIDToImageIdMap,
@@ -42,26 +43,13 @@ export class RectangleROI extends BaseAdapter3D {
     const points =
       worldCoords.length === 5 ? worldCoords.slice(0, 4) : worldCoords;
 
-    const areaGroup = MeasurementGroup.ContentSequence.find(
-      (g) =>
-        g.ValueType === 'NUM' &&
-        g.ConceptNameCodeSequence.CodeMeaning === 'Area'
-    );
+    const allNUMGroups = extractAllNUMGroups(MeasurementGroup, statsTargetId);
+    const measurementNUMGroups = allNUMGroups[statsTargetId] || {};
 
-    const referencedSOPInstanceUID = state.sopInstanceUid;
-    const allNUMGroups = extractAllNUMGroups(
-      MeasurementGroup,
-      referencedSOPInstanceUID
-    );
-    const measurementNUMGroups = allNUMGroups[referencedSOPInstanceUID] || {};
-
-    const cachedStats = referencedImageId
+    const cachedStats = statsTargetId
       ? {
-          [`imageId:${referencedImageId}`]: {
-            area: areaGroup?.MeasuredValueSequence?.[0]?.NumericValue || 0,
-            areaUnit:
-              areaGroup?.MeasuredValueSequence?.[0]
-                ?.MeasurementUnitsCodeSequence?.CodeValue,
+          [statsTargetId]: {
+            area: 0,
             ...restoreAdditionalMetrics(measurementNUMGroups),
           },
         }
@@ -90,18 +78,20 @@ export class RectangleROI extends BaseAdapter3D {
 
     const corners = toScoords(scoordProps, data.handles.points);
 
-    const { area, perimeter, max, mean, stdDev, areaUnit, modalityUnit } =
-      data.cachedStats[`imageId:${referencedImageId}`] || {};
+    const { area, perimeter, unit, max, mean, stdDev, areaUnit, modalityUnit } =
+      super.getCachedStats(data.cachedStats, metadata);
 
     return {
       points: [corners[0], corners[1], corners[3], corners[2], corners[0]],
       area,
       perimeter,
+      // without it, dcmjs labels the perimeter mm
+      unit,
       max,
       mean,
       stdDev,
       areaUnit,
-      modalityUnit,
+      modalityUnit: mapUnitToUCUM(modalityUnit),
       trackingIdentifierTextValue: this.trackingIdentifierTextValue,
       finding,
       findingSites: findingSites || [],

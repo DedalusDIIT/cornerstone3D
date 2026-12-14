@@ -1,15 +1,16 @@
 import { RENDERING_DEFAULTS } from '../constants';
 import type { BlendModes } from '../enums';
-import { OrientationAxis, Events } from '../enums';
+import { OrientationAxis } from '../enums';
 import cache from '../cache/cache';
-import setDefaultVolumeVOI from './helpers/setDefaultVolumeVOI';
-import triggerEvent from '../utilities/triggerEvent';
-import { actorIsA, isImageActor } from '../utilities/actorCheck';
-import { setTransferFunctionNodes } from '../utilities/transferFunctionUtils';
-import type vtkVolume from '@kitware/vtk.js/Rendering/Core/Volume';
+import { actorIsA } from '../utilities/actorCheck';
 import type { ViewportInput } from '../types/IViewport';
-import type { ImageActor, VolumeActor } from '../types/IActor';
+import type { VolumeActor } from '../types/IActor';
+import type { ResetCameraOptions } from '../types/ICamera';
 import BaseVolumeViewport from './BaseVolumeViewport';
+import {
+  sampleDistanceOf,
+  setIdleSampleDistanceMultiplier,
+} from './helpers/createVolumeMapper';
 /**
  * An object representing a 3-dimensional volume viewport. VolumeViewport3Ds are used to render
  * 3D volumes in their entirety, and not just load a single slice at a time.
@@ -44,22 +45,15 @@ class VolumeViewport3D extends BaseVolumeViewport {
         if (mapper && mapper.getInputData) {
           const imageData = mapper.getInputData();
 
-          if (imageData) {
-            const spacing = imageData.getSpacing();
+          if (imageData && mapper.setSampleDistance) {
+            setIdleSampleDistanceMultiplier(mapper, multiplier || 1);
+            const texture = (
+              mapper as unknown as { getScalarTexture?: () => unknown }
+            ).getScalarTexture?.();
 
-            //Calculate sample distance
-            const defaultSampleDistance =
-              (spacing[0] + spacing[1] + spacing[2]) / 6;
-
-            const sampleDistanceMultiplier = multiplier || 1;
-            let sampleDistance =
-              defaultSampleDistance * sampleDistanceMultiplier;
-
-            // Apply sample distance if specified
-            if (sampleDistance !== undefined && mapper.setSampleDistance) {
-              const currentSampleDistance = mapper.getSampleDistance();
-              mapper.setSampleDistance(sampleDistance);
-            }
+            mapper.setSampleDistance(
+              sampleDistanceOf(imageData, texture, multiplier || 1)
+            );
           }
         }
       }
@@ -80,8 +74,16 @@ class VolumeViewport3D extends BaseVolumeViewport {
     resetPan = true,
     resetZoom = true,
     resetToCenter = true,
-  } = {}): boolean {
-    super.resetCamera({ resetPan, resetZoom, resetToCenter });
+    resetAspectRatio = true,
+    storeAsInitialCamera = true,
+  }: ResetCameraOptions = {}): boolean {
+    super.resetCamera({
+      resetPan,
+      resetZoom,
+      resetToCenter,
+      resetAspectRatio,
+      storeAsInitialCamera,
+    });
     const activeCamera = this.getVtkActiveCamera();
 
     if (activeCamera.getParallelProjection()) {
@@ -125,7 +127,9 @@ class VolumeViewport3D extends BaseVolumeViewport {
   }
 
   /**
-   * Resets the properties of the volume to their default values.
+   * Resets the properties of the volume to their default values. The
+   * VOI_MODIFIED event fires before the call returns, except for a volume
+   * without VOI metadata (refer to _resetVolumeVOI).
    *
    * @param [volumeId] - The id of the volume to reset. If not provided, the default volume will be reset.
    */
@@ -154,25 +158,9 @@ class VolumeViewport3D extends BaseVolumeViewport {
       );
     }
 
-    setDefaultVolumeVOI(volumeActor.actor as vtkVolume, imageVolume);
-
-    if (isImageActor(volumeActor)) {
-      const transferFunction = (volumeActor.actor as ImageActor)
-        .getProperty()
-        .getRGBTransferFunction(0);
-
-      setTransferFunctionNodes(
-        transferFunction,
-        this.initialTransferFunctionNodes
-      );
-    }
-
     this.setCamera(this.initialCamera);
-    triggerEvent(
-      this.element,
-      Events.VOI_MODIFIED,
-      super.getVOIModifiedEventDetail(volumeId)
-    );
+
+    this._resetVolumeVOI(volumeActor, volumeId, imageVolume);
   }
 
   public resetCameraForResize = (): boolean => {

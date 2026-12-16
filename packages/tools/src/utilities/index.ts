@@ -71,6 +71,10 @@ import pickIntensityPointInSlab, {
   getSlabIntensityPickContext,
 } from './pickIntensityPointInSlab';
 import resolveMeasurementSource from './resolveMeasurementSource';
+import {
+  measurementSourceForTarget,
+  registerMeasurementImageAssociation,
+} from './measurementSourceForTarget';
 
 export type {
   MeasurementImageAssociation,
@@ -141,4 +145,6 @@ export {
   pickIntensityPointInSlab,
   getSlabIntensityPickContext,
   resolveMeasurementSource,
+  measurementSourceForTarget,
+  registerMeasurementImageAssociation,
 };

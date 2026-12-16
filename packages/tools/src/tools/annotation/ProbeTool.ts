@@ -48,6 +48,10 @@ import type { StyleSpecifier } from '../../types/AnnotationStyle';
 import { getPixelValueUnits } from '../../utilities/getPixelValueUnits';
 import { viewportSupportsImageSlices } from '../../utilities/viewportCapabilities';
 import { isViewportPreScaled } from '../../utilities/viewport/isViewportPreScaled';
+import {
+  measurementSourceForTarget,
+  measurementValue,
+} from '../../utilities/measurementSourceForTarget';
 import { utilities as cornerstoneUtilities } from '@cornerstonejs/core';
 
 const cs3dLogger = cornerstoneUtilities.logger.toolsLog.getLogger(
@@ -637,11 +641,13 @@ class ProbeTool extends AnnotationTool {
     return renderStatus;
   };
 
+  /** Suppress the modified event for transient callers; persistent probes emit it by default. */
   _calculateCachedStats(
     annotation,
     renderingEngine,
     enabledElement,
-    changeType = ChangeTypes.StatsUpdated
+    changeType = ChangeTypes.StatsUpdated,
+    suppressModifiedEvent = false
   ) {
     const data = annotation.data;
     const { renderingEngineId, viewport } = enabledElement;
@@ -664,7 +670,9 @@ class ProbeTool extends AnnotationTool {
         ),
       };
 
-      const image = this.getTargetImageData(targetId);
+      const source = measurementSourceForTarget(viewport, targetId);
+      const dicomSource = source?.kind === 'dicom' ? source : undefined;
+      const image = dicomSource?.imageData ?? this.getTargetImageData(targetId);
 
       // If image does not exists for the targetId, skip. This can be due
       // to various reasons such as if the target was a volumeViewport, and
@@ -690,13 +698,14 @@ class ProbeTool extends AnnotationTool {
         // Index[2] for stackViewport is always 0, but for visualization
         // we reset it to be imageId index (skip for ECG; channel is already in ijk[2])
         if (targetId.startsWith('imageId:') && modality !== 'ECG') {
-          const imageId = targetId.split('imageId:')[1];
-          const imageURI = csUtils.imageIdToURI(imageId);
-          const viewports = csUtils.getViewportsWithImageURI(imageURI);
-
-          const viewport = viewports[0];
-
-          ijk[2] = viewport.getCurrentImageIdIndex();
+          if (dicomSource) {
+            ijk[2] = viewport.getCurrentImageIdIndex();
+          } else {
+            const imageId = targetId.split('imageId:')[1];
+            const imageURI = csUtils.imageIdToURI(imageId);
+            const viewports = csUtils.getViewportsWithImageURI(imageURI);
+            ijk[2] = viewports[0].getCurrentImageIdIndex();
+          }
         }
 
         let value: number | number[];
@@ -724,11 +733,19 @@ class ProbeTool extends AnnotationTool {
             : 'raw';
         } else {
           value = voxelManager?.getAtIJKPoint(voxelIJK);
-          modalityUnit = getPixelValueUnits(
-            modality,
-            annotation.metadata.referencedImageId,
-            pixelUnitsOptions
-          );
+          if (dicomSource) {
+            if (typeof value !== 'number') {
+              throw new Error('DICOM measurement source is not scalar');
+            }
+            value = measurementValue(dicomSource, value);
+            modalityUnit = dicomSource.rescaledUnits;
+          } else {
+            modalityUnit = getPixelValueUnits(
+              modality,
+              annotation.metadata.referencedImageId,
+              pixelUnitsOptions
+            );
+          }
         }
 
         cachedStats[targetId] = {
@@ -751,7 +768,7 @@ class ProbeTool extends AnnotationTool {
     annotation.invalidated = false;
 
     // Dispatching annotation modified only if it was invalidated
-    if (invalidated) {
+    if (invalidated && !suppressModifiedEvent) {
       triggerAnnotationModified(annotation, element, changeType);
     }
 

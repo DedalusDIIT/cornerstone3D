@@ -50,6 +50,10 @@ import type { StyleSpecifier } from '../../types/AnnotationStyle';
 import { getPixelValueUnits } from '../../utilities/getPixelValueUnits';
 import { viewportSupportsImageSlices } from '../../utilities/viewportCapabilities';
 import { isViewportPreScaled } from '../../utilities/viewport/isViewportPreScaled';
+import {
+  measurementSourceForTarget,
+  measurementVoxelManager,
+} from '../../utilities/measurementSourceForTarget';
 import { BasicStatsCalculator } from '../../utilities/math/basic';
 import { getStyleProperty } from '../../stateManagement/annotation/config/helpers';
 import { defaultAreaGetTextLines } from '../../utilities/defaultGetTextLines';
@@ -860,7 +864,9 @@ class RectangleROITool extends AnnotationTool {
     for (let i = 0; i < targetIds.length; i++) {
       const targetId = targetIds[i];
 
-      const image = this.getTargetImageData(targetId);
+      const source = measurementSourceForTarget(viewport, targetId);
+      const dicomSource = source?.kind === 'dicom' ? source : undefined;
+      const image = dicomSource?.imageData ?? this.getTargetImageData(targetId);
 
       // If image does not exists for the targetId, skip. This can be due
       // to various reasons such as if the target was a volumeViewport, and
@@ -917,11 +923,13 @@ class RectangleROITool extends AnnotationTool {
           ),
         };
 
-        const modalityUnit = getPixelValueUnits(
-          metadata.Modality,
-          annotation.metadata.referencedImageId,
-          pixelUnitsOptions
-        );
+        const modalityUnit = dicomSource
+          ? dicomSource.rescaledUnits
+          : getPixelValueUnits(
+              metadata.Modality,
+              annotation.metadata.referencedImageId,
+              pixelUnitsOptions
+            );
 
         // The older code walked the index bounding box and applied no shape
         // test, which is exact only while the rectangle stays aligned with the
@@ -932,7 +940,9 @@ class RectangleROITool extends AnnotationTool {
           image,
           // Statistics are over scalar values. A colour volume gives an
           // RGB triple, which no statistic here consumes.
-          voxelManager: voxelManager as Types.IVoxelManager<number>,
+          voxelManager: dicomSource
+            ? measurementVoxelManager(dicomSource)
+            : (voxelManager as Types.IVoxelManager<number>),
           // The four corners bound the rectangle.
           points: worldHandles as Types.Point3[],
           createShape: ({ volume, planePoint, viewPlaneNormal }) => {

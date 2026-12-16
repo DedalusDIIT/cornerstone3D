@@ -52,6 +52,10 @@ import { getPixelValueUnits } from '../../utilities/getPixelValueUnits';
 import { viewportSupportsImageSlices } from '../../utilities/viewportCapabilities';
 import { isViewportPreScaled } from '../../utilities/viewport/isViewportPreScaled';
 import {
+  measurementSourceForTarget,
+  measurementVoxelManager,
+} from '../../utilities/measurementSourceForTarget';
+import {
   getCanvasCircleCorners,
   getCanvasCircleRadius,
 } from '../../utilities/math/circle';
@@ -963,7 +967,9 @@ class CircleROITool extends AnnotationTool {
 
     for (let i = 0; i < targetIds.length; i++) {
       const targetId = targetIds[i];
-      const image = this.getTargetImageData(targetId);
+      const source = measurementSourceForTarget(viewport, targetId);
+      const dicomSource = source?.kind === 'dicom' ? source : undefined;
+      const image = dicomSource?.imageData ?? this.getTargetImageData(targetId);
 
       // If image does not exists for the targetId, skip. This can be due
       // to various reasons such as if the target was a volumeViewport, and
@@ -1043,11 +1049,13 @@ class CircleROITool extends AnnotationTool {
           ),
         };
 
-        const modalityUnit = getPixelValueUnits(
-          metadata.Modality,
-          annotation.metadata.referencedImageId,
-          pixelUnitsOptions
-        );
+        const modalityUnit = dicomSource
+          ? dicomSource.rescaledUnits
+          : getPixelValueUnits(
+              metadata.Modality,
+              annotation.metadata.referencedImageId,
+              pixelUnitsOptions
+            );
 
         // A circle drawn on the viewport is a circle in the annotation
         // plane, whatever the orientation of that plane. The shared sampler
@@ -1059,7 +1067,9 @@ class CircleROITool extends AnnotationTool {
           image,
           // Statistics are over scalar values. A colour volume gives an
           // RGB triple, which no statistic here consumes.
-          voxelManager: voxelManager as Types.IVoxelManager<number>,
+          voxelManager: dicomSource
+            ? measurementVoxelManager(dicomSource)
+            : (voxelManager as Types.IVoxelManager<number>),
           points: points as Types.Point3[],
           // The handles only touch the outline, and the `simplified`
           // representation keeps the centre and one handle, so the radius is

@@ -37,7 +37,9 @@ export type MeasurementSourceReason =
   | 'not-retained'
   | 'not-available'
   | 'incomplete-source'
-  | 'incompatible-geometry';
+  | 'incompatible-geometry'
+  | 'unsupported-modality'
+  | 'unsupported-scaling';
 
 export interface MeasurementSource {
   kind: 'displayed' | 'dicom';
@@ -197,7 +199,7 @@ export default function resolveMeasurementSource(
       Modality: geometry.modality,
       FrameOfReferenceUID: plane.frameOfReferenceUID,
     },
-    hasPixelSpacing: true,
+    hasPixelSpacing: displayedData.hasPixelSpacing,
     calibration: displayedData.calibration,
     preScale: image.preScale,
     scaling: image.scaling,

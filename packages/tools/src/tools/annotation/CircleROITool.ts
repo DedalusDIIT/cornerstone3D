@@ -9,6 +9,7 @@ import {
 } from '@cornerstonejs/core';
 import type { Types } from '@cornerstonejs/core';
 
+import { getCalibratedLengthUnitsAndScale } from '../../utilities/getCalibratedUnits';
 import throttle from '../../utilities/throttle';
 import {
   addAnnotation,
@@ -50,11 +51,6 @@ import type { StyleSpecifier } from '../../types/AnnotationStyle';
 import { getPixelValueUnits } from '../../utilities/getPixelValueUnits';
 import { viewportSupportsImageSlices } from '../../utilities/viewportCapabilities';
 import { isViewportPreScaled } from '../../utilities/viewport/isViewportPreScaled';
-import {
-  measurementROICalibration,
-  measurementSourceForTarget,
-  measurementVoxelManager,
-} from '../../utilities/measurementSourceForTarget';
 import {
   getCanvasCircleCorners,
   getCanvasCircleRadius,
@@ -967,9 +963,7 @@ class CircleROITool extends AnnotationTool {
 
     for (let i = 0; i < targetIds.length; i++) {
       const targetId = targetIds[i];
-      const source = measurementSourceForTarget(viewport, targetId);
-      const dicomSource = source?.kind === 'dicom' ? source : undefined;
-      const image = dicomSource?.imageData ?? this.getTargetImageData(targetId);
+      const image = this.getTargetImageData(targetId);
 
       // If image does not exists for the targetId, skip. This can be due
       // to various reasons such as if the target was a volumeViewport, and
@@ -984,57 +978,14 @@ class CircleROITool extends AnnotationTool {
       const { dimensions, imageData, metadata, voxelManager } = image;
 
       const handles = points.map((point) => imageData.worldToIndex(point));
-      const canvasRadius = getCanvasCircleRadius([canvasCenter, canvasTop]);
-      const centerIndex = imageData.worldToIndex(
-        viewport.canvasToWorld(canvasCenter)
-      );
-      const xIndex = imageData.worldToIndex(
-        viewport.canvasToWorld([
-          canvasCenter[0] + canvasRadius,
-          canvasCenter[1],
-        ])
-      );
-      const yIndex = imageData.worldToIndex(
-        viewport.canvasToWorld([
-          canvasCenter[0],
-          canvasCenter[1] + canvasRadius,
-        ])
-      );
-      const calibrate = measurementROICalibration(
-        dicomSource,
-        image,
-        handles.slice(0, 2)
-      );
+      const calibrate = getCalibratedLengthUnitsAndScale(image, handles);
       // Representation is either simplified 2 points or 5 points, so we need to slice the handles to get the correct handles
       const radius = CircleROITool.calculateLengthInIndex(
         calibrate,
         handles.slice(0, 2)
       );
-      let area = Math.PI * radius * radius;
-      let perimeter = 2 * Math.PI * radius;
-      if ('isSpatialUltrasound' in calibrate && calibrate.isSpatialUltrasound) {
-        const a = (xIndex[0] - centerIndex[0]) / calibrate.scale;
-        const b = (yIndex[0] - centerIndex[0]) / calibrate.scale;
-        const c = (xIndex[1] - centerIndex[1]) / calibrate.scaleY;
-        const d = (yIndex[1] - centerIndex[1]) / calibrate.scaleY;
-        const determinant = Math.abs(a * d - b * c);
-        area = Math.PI * determinant;
-        const trace = a * a + b * b + c * c + d * d;
-        const major = Math.sqrt(
-          (trace +
-            Math.sqrt(
-              Math.max(0, trace * trace - 4 * determinant * determinant)
-            )) /
-            2
-        );
-        const minor = major ? determinant / major : 0;
-        // Ramanujan's ellipse-perimeter approximation.
-        const h = major + minor ? ((major - minor) / (major + minor)) ** 2 : 0;
-        perimeter =
-          Math.PI *
-          (major + minor) *
-          (1 + (3 * h) / (10 + Math.sqrt(4 - 3 * h)));
-      }
+      const area = Math.PI * radius * radius;
+      const perimeter = 2 * Math.PI * radius;
       const isEmptyArea = radius === 0;
       const { unit, areaUnit } = calibrate;
 
@@ -1092,13 +1043,11 @@ class CircleROITool extends AnnotationTool {
           ),
         };
 
-        const modalityUnit = dicomSource
-          ? dicomSource.rescaledUnits
-          : getPixelValueUnits(
-              metadata.Modality,
-              annotation.metadata.referencedImageId,
-              pixelUnitsOptions
-            );
+        const modalityUnit = getPixelValueUnits(
+          metadata.Modality,
+          annotation.metadata.referencedImageId,
+          pixelUnitsOptions
+        );
 
         // A circle drawn on the viewport is a circle in the annotation
         // plane, whatever the orientation of that plane. The shared sampler
@@ -1110,9 +1059,7 @@ class CircleROITool extends AnnotationTool {
           image,
           // Statistics are over scalar values. A colour volume gives an
           // RGB triple, which no statistic here consumes.
-          voxelManager: dicomSource
-            ? measurementVoxelManager(dicomSource)
-            : (voxelManager as Types.IVoxelManager<number>),
+          voxelManager: voxelManager as Types.IVoxelManager<number>,
           points: points as Types.Point3[],
           // The handles only touch the outline, and the `simplified`
           // representation keeps the centre and one handle, so the radius is

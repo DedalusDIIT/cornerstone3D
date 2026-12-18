@@ -7,12 +7,6 @@ interface ICache {
   getMaxCacheSize: () => number;
   /** Get the current cache size  */
   getCacheSize: () => number;
-  /** Prevent eviction for one owner, including before a load starts. */
-  pinImage: (imageId: string, owner: string) => void;
-  /** Release one owner's pin. */
-  unpinImage: (imageId: string, owner: string) => void;
-  /** Check whether any owner has pinned an image ID. */
-  isImagePinned: (imageId: string) => boolean;
   /** Stores the imageLoad Object inside the cache */
   putImageLoadObject: (
     imageId: string,

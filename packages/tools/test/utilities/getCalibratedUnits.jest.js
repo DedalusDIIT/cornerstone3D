@@ -57,22 +57,20 @@ describe('getCalibratedUnits', function () {
       const handles = [[25, 25, 25]];
       const calibrate = getCalibratedLengthUnitsAndScale(image, handles);
       const { unit, scale, scaleY } = calibrate;
-      expect(unit).toBe('mm');
-      expect(scale).toBe(0.05);
-      expect(scaleY).toBe(0.025);
+      expect(unit).toBe('cm US Region');
+      expect(scale).toBe(0.5);
+      expect(scaleY).toBe(0.25);
     });
-    it('prefers a valid spatial region over an overlapping mixed region', () => {
+    it('Should return px for mixed region', () => {
       const image = {
         calibration: { type: CalibrationTypes, sequenceOfUltrasoundRegions },
       };
       const handles = [[16, 16, 16]];
       const calibrate = getCalibratedLengthUnitsAndScale(image, handles);
       const { unit, scale, scaleY } = calibrate;
-      expect(unit).toBe('mm');
-      expect(scale).toBe(0.05);
-      expect(scaleY).toBe(0.025);
+      expect(unit).toBe('px');
     });
-    it('uses spatial region spacing instead of external spacing', () => {
+    it('Should return mm for external', () => {
       const image = {
         calibration: { type: CalibrationTypes, sequenceOfUltrasoundRegions },
         hasPixelSpacing: true,
@@ -82,109 +80,7 @@ describe('getCalibratedUnits', function () {
       const calibrate = getCalibratedLengthUnitsAndScale(image, handles);
       const { unit, scale, scaleY } = calibrate;
       expect(unit).toBe('mm');
-      expect(scale).toBe(0.05);
-    });
-
-    it('selects the last valid spatial region without a data type and applies anisotropic millimeter scales', () => {
-      const region = {
-        regionLocationMinX0: 0,
-        regionLocationMaxX1: 20,
-        regionLocationMinY0: 0,
-        regionLocationMaxY1: 20,
-        physicalUnitsXDirection: 3,
-        physicalUnitsYDirection: 3,
-        physicalDeltaX: 0.1,
-        physicalDeltaY: -0.2,
-      };
-      const image = {
-        calibration: {
-          sequenceOfUltrasoundRegions: [
-            region,
-            { ...region, physicalDeltaX: 0.3, physicalDeltaY: 0.4 },
-            { ...region, physicalDeltaX: 0 },
-            { ...region, physicalDeltaY: Infinity },
-            { ...region, physicalUnitsYDirection: 4 },
-          ],
-        },
-        hasPixelSpacing: true,
-        spacing: [2, 3, 1],
-      };
-      const handles = [
-        [0, 0, 0],
-        [3, 4, 0],
-      ];
-      const calibration = getCalibratedLengthUnitsAndScale(image, handles);
-      expect(calibration).toMatchObject({ unit: 'mm', areaUnit: 'mm²' });
-      expect(calibration.scale).toBeCloseTo(1 / 3);
-      expect(calibration.scaleY).toBeCloseTo(1 / 4);
-      expect(BaseTool.calculateLengthInIndex(calibration, handles)).toBeCloseTo(
-        Math.sqrt(9 ** 2 + 16 ** 2)
-      );
-      expect(getCalibratedWorldArea(image, calibration, 6)).toBeCloseTo(12);
-      expect(
-        getCalibratedLengthUnitsAndScale(image, [[21, 0, 0]])
-      ).toMatchObject({ unit: 'px', areaUnit: 'px²', scale: 1, scaleY: 1 });
-    });
-
-    it('falls back to pixels for invalid spatial deltas and preserves explicit user calibration', () => {
-      const region = {
-        regionLocationMinX0: 0,
-        regionLocationMaxX1: 10,
-        regionLocationMinY0: 0,
-        regionLocationMaxY1: 10,
-        physicalUnitsXDirection: 3,
-        physicalUnitsYDirection: 3,
-        physicalDeltaX: 0,
-        physicalDeltaY: 0.1,
-      };
-      const image = {
-        calibration: { sequenceOfUltrasoundRegions: [region] },
-        hasPixelSpacing: true,
-        spacing: [0.5, 0.25, 1],
-      };
-      expect(
-        getCalibratedLengthUnitsAndScale(image, [[1, 1, 0]])
-      ).toMatchObject({
-        unit: 'px',
-        areaUnit: 'px²',
-        scale: 1,
-        scaleY: 1,
-      });
-      region.physicalDeltaX = 0.2;
-      image.calibration.type = CalibrationTypes.USER;
-      image.calibration.scale = 2;
-      expect(
-        getCalibratedLengthUnitsAndScale(image, [[1, 1, 0]])
-      ).toMatchObject({
-        unit: 'mm User',
-        areaUnit: 'mm² User',
-        scale: 4,
-        scaleY: 8,
-      });
-    });
-
-    it('uses pixels for ultrasound regions with non-spatial units', () => {
-      const region = {
-        regionLocationMinX0: 0,
-        regionLocationMaxX1: 10,
-        regionLocationMinY0: 0,
-        regionLocationMaxY1: 10,
-        regionDataType: 1,
-        physicalUnitsXDirection: 4,
-        physicalUnitsYDirection: 4,
-        physicalDeltaX: 0.1,
-        physicalDeltaY: 0.2,
-      };
-      expect(
-        getCalibratedLengthUnitsAndScale(
-          {
-            metadata: { Modality: 'US' },
-            calibration: { sequenceOfUltrasoundRegions: [region] },
-            hasPixelSpacing: true,
-          },
-          [[1, 1, 0]]
-        )
-      ).toMatchObject({ unit: 'px', areaUnit: 'px²', scale: 1, scaleY: 1 });
+      expect(scale).toBe(0.5);
     });
 
     it('applies a user calibration scale to both axes', () => {
@@ -309,8 +205,9 @@ describe('getCalibratedUnits', function () {
 
     it('gives the area in the unit of the ultrasound region', () => {
       const { area, calibrate } = areaOf(usImage([1, 1, 1]), 20, 30);
-      expect(calibrate.areaUnit).toBe('mm\xb2');
-      expect(area).toBeCloseTo(80000, 6);
+      expect(calibrate.areaUnit).toBe('cm\xb2 US Region');
+      // 100 pixels of 2 cm x 4 cm
+      expect(area).toBeCloseTo(800, 6);
     });
 
     it('finds the ultrasound region on a rotated viewport', () => {
@@ -322,29 +219,21 @@ describe('getCalibratedUnits', function () {
         28,
         Math.PI / 4
       );
-      expect(calibrate.areaUnit).toBe('mm\xb2');
-      expect(area).toBeCloseTo(80000, 6);
+      expect(calibrate.areaUnit).toBe('cm\xb2 US Region');
+      expect(area).toBeCloseTo(800, 6);
     });
 
     it('applies the i and j spacings separately', () => {
       // 10 x 10 world is 10 x 5 pixels, at index (40..50, 20..25)
       const { area, calibrate } = areaOf(usImage([1, 2, 1]), 40, 50);
-      expect(calibrate.areaUnit).toBe('mm\xb2');
-      expect(area).toBeCloseTo(40000, 6);
+      expect(calibrate.areaUnit).toBe('cm\xb2 US Region');
+      // 50 pixels of 2 cm x 4 cm
+      expect(area).toBeCloseTo(400, 6);
     });
 
     it('gives pixels for a region whose axes have different units', () => {
       // Inside the seconds x hertz region
-      const { area, calibrate } = areaOf(
-        {
-          calibration: {
-            sequenceOfUltrasoundRegions: [sequenceOfUltrasoundRegions[0]],
-          },
-          spacing: [1, 1, 1],
-        },
-        16,
-        19
-      );
+      const { area, calibrate } = areaOf(usImage([1, 1, 1]), 16, 19);
       expect(calibrate.areaUnit).toBe('px\xb2');
       expect(area).toBeCloseTo(9, 6);
     });

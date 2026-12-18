@@ -80,7 +80,6 @@ function fakeDataSet(
     },
     uint16: (t: string, i = 0) =>
       Array.isArray(values[t]) ? values[t][i] : values[t],
-    uint32: (t: string) => values[t],
     int16: (t: string, i = 0) =>
       Array.isArray(values[t]) ? values[t][i] : values[t],
     int32: (t: string) => values[t],

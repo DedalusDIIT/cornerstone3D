@@ -60,58 +60,6 @@ const types = [
   CalibrationTypes.UNKNOWN,
 ];
 
-type SpatialRegion = {
-  regionLocationMinX0?: number;
-  regionLocationMaxX1?: number;
-  regionLocationMinY0?: number;
-  regionLocationMaxY1?: number;
-  physicalUnitsXDirection?: number;
-  physicalUnitsYDirection?: number;
-  physicalDeltaX?: number;
-  physicalDeltaY?: number;
-};
-
-/** Select the last valid spatial region, matching legacy ultrasound measurements. */
-const getSpatialUltrasoundCalibration = (
-  regions: SpatialRegion[],
-  handles: IndexHandles
-) => {
-  let spacingX: number;
-  let spacingY: number;
-  for (const region of regions) {
-    const {
-      regionLocationMinX0: minX,
-      regionLocationMaxX1: maxX,
-      regionLocationMinY0: minY,
-      regionLocationMaxY1: maxY,
-      physicalDeltaX: deltaX,
-      physicalDeltaY: deltaY,
-    } = region;
-    if (
-      region.physicalUnitsXDirection !== 3 ||
-      region.physicalUnitsYDirection !== 3 ||
-      ![minX, maxX, minY, maxY, deltaX, deltaY].every(Number.isFinite) ||
-      Math.abs(deltaX) < 1e-7 ||
-      Math.abs(deltaY) < 1e-7 ||
-      !handles.length ||
-      !handles.every(
-        ([x, y]) => x >= minX && x <= maxX && y >= minY && y <= maxY
-      )
-    ) {
-      continue;
-    }
-    const candidateX = Math.abs(deltaX) * 10;
-    const candidateY = Math.abs(deltaY) * 10;
-    if (Number.isFinite(candidateX) && Number.isFinite(candidateY)) {
-      spacingX = candidateX;
-      spacingY = candidateY;
-    }
-  }
-  return spacingX && spacingY
-    ? { scale: 1 / spacingX, scaleY: 1 / spacingY }
-    : undefined;
-};
-
 /**
  * Extracts the calibrated length units, area units, and the scale
  * for converting from internal spacing to image spacing.
@@ -158,41 +106,6 @@ const getCalibratedLengthUnitsAndScale = (image, handles: IndexHandles) => {
   }
 
   if (calibration.sequenceOfUltrasoundRegions) {
-    const regions = calibration.sequenceOfUltrasoundRegions;
-    if (
-      calibration.type !== CalibrationTypes.USER &&
-      regions.length > 0 &&
-      (image.metadata?.Modality === 'US' ||
-        (!image.metadata?.Modality &&
-          regions.some(
-            (region) =>
-              region.physicalUnitsXDirection === 3 &&
-              region.physicalUnitsYDirection === 3
-          )))
-    ) {
-      const spatial = getSpatialUltrasoundCalibration(regions, handles);
-      return {
-        unit: spatial ? 'mm' : PIXEL_UNITS,
-        areaUnit: (spatial ? 'mm' : PIXEL_UNITS) + SQUARE,
-        scale: spatial?.scale ?? 1,
-        scaleY: spatial?.scaleY ?? 1,
-        scaleZ,
-        volumeUnit: spatial ? volumeUnit : VOXEL_UNITS,
-        isSpatialUltrasound: !!spatial,
-      };
-    }
-
-    if (calibration.type === CalibrationTypes.USER) {
-      return {
-        unit: unit + ` ${calibrationType}`,
-        areaUnit: areaUnit + ` ${calibrationType}`,
-        volumeUnit: volumeUnit + ` ${calibrationType}`,
-        scale,
-        scaleY,
-        scaleZ,
-      };
-    }
-
     const region = calibration.sequenceOfUltrasoundRegions.find(
       (region) =>
         handles.every(
@@ -340,7 +253,6 @@ const getCalibratedAspect = (image) => image.calibration?.aspect || 1;
 
 export {
   getCalibratedLengthUnitsAndScale,
-  getSpatialUltrasoundCalibration,
   getCalibratedWorldArea,
   getCalibratedAspect,
   getCalibratedProbeUnitsAndValue,

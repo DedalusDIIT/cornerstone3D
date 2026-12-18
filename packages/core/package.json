@@ -1,16 +1,15 @@
 {
   "name": "@dedalusdiit/cornerstone3d-core",
-  "version": "5.29.5-ded2",
+  "version": "5.29.5-ded1",
   "description": "Cornerstone3D Core",
   "module": "./dist/esm/index.js",
   "types": "./dist/esm/index.d.ts",
   "repository": "https://github.com/DedalusDIIT/cornerstone3D",
   "publishConfig": {
-    "registry": "https://npm.pkg.github.com/",
-    "access": "public"
+    "registry": "https://npm.pkg.github.com/"
   },
   "files": [
-    "dist/"
+    "./dist/"
   ],
   "sideEffects": false,
   "exports": {
@@ -71,6 +70,9 @@
       "default": "./dist/esm/version.js"
     },
     "./package.json": "./package.json"
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "scripts": {
     "prebuild": "node ../../scripts/generate-version.js ./",

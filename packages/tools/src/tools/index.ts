@@ -33,7 +33,6 @@ import LabelTool from './annotation/LabelTool';
 import LengthTool from './annotation/LengthTool';
 import HeightTool from './annotation/HeightTool';
 import ProbeTool from './annotation/ProbeTool';
-import PixelValueTool from './annotation/PixelValueTool';
 import DragProbeTool from './annotation/DragProbeTool';
 import RectangleROITool from './annotation/RectangleROITool';
 import EllipticalROITool from './annotation/EllipticalROITool';
@@ -107,7 +106,6 @@ export {
   LengthTool,
   HeightTool,
   ProbeTool,
-  PixelValueTool,
   RectangleROITool,
   EllipticalROITool,
   CircleROITool,

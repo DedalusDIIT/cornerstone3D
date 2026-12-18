@@ -70,19 +70,6 @@ import {
 import pickIntensityPointInSlab, {
   getSlabIntensityPickContext,
 } from './pickIntensityPointInSlab';
-import resolveMeasurementSource from './resolveMeasurementSource';
-import {
-  measurementSourceForTarget,
-  registerMeasurementImageAssociation,
-} from './measurementSourceForTarget';
-
-export type {
-  MeasurementImageAssociation,
-  MeasurementImageIdentity,
-  MeasurementImageReference,
-  MeasurementSource,
-  MeasurementSourceReason,
-} from './resolveMeasurementSource';
 
 export * from './defaultGetTextLines';
 
@@ -144,7 +131,4 @@ export {
   getViewSlabDepthOfViewport,
   pickIntensityPointInSlab,
   getSlabIntensityPickContext,
-  resolveMeasurementSource,
-  measurementSourceForTarget,
-  registerMeasurementImageAssociation,
 };

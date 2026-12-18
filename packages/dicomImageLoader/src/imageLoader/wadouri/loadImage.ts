@@ -1,6 +1,6 @@
-import type { DataSet } from 'dicom-parser';
+import type { ByteArray, DataSet } from 'dicom-parser';
 import type { Types } from '@cornerstonejs/core';
-import { cache, Enums, metaData } from '@cornerstonejs/core';
+import { Enums, metaData } from '@cornerstonejs/core';
 import {
   Enums as MetadataEnums,
   utilities,
@@ -17,232 +17,12 @@ import type {
 import getPixelData from './getPixelData';
 import loadFileRequest from './loadFileRequest';
 import parseImageId from './parseImageId';
-import { parseDicom } from './parseDicomWithInflater';
-import installMeasurementMetadata from './measurementMetadata';
 
 const { ImageQualityStatus } = Enums;
 
 const log = logging.loaderLog.getLogger('wadouri');
 const { addDicomPart10Instance } = utilities;
 const NATURALIZED = MetadataEnums.MetadataModules.NATURALIZED;
-
-export interface MeasurementImageIdentity {
-  /** Rendering identity to check for frame agreement; never a metadata source. */
-  sourceImageId: string;
-  /** DICOM SOP Instance UID expected in the supplied Part 10 bytes. */
-  sopInstanceUID: string;
-  /** 1-based DICOM frame number; single-frame instances use 1. */
-  frameNumber: number;
-}
-
-interface PendingMeasurementLoad {
-  identity: MeasurementImageIdentity;
-  bytes: Uint8Array;
-  loadObject: Types.IImageLoadObject;
-  allowDedupe: boolean;
-}
-
-const pendingMeasurementLoads = new Map<string, PendingMeasurementLoad>();
-
-function copyPart10Bytes(input: ArrayBuffer | Uint8Array): Uint8Array {
-  const bytes = input instanceof ArrayBuffer ? new Uint8Array(input) : input;
-  if (!bytes || bytes.byteLength < 132) {
-    throw new Error('Measurement image requires full Part 10 bytes');
-  }
-  const copy = Uint8Array.from(bytes);
-  if (
-    copy[128] !== 0x44 ||
-    copy[129] !== 0x49 ||
-    copy[130] !== 0x43 ||
-    copy[131] !== 0x4d
-  ) {
-    throw new Error('Measurement image requires a Part 10 DICM preamble');
-  }
-  return copy;
-}
-
-function sameMeasurementRequest(
-  pending: PendingMeasurementLoad,
-  identity: MeasurementImageIdentity,
-  bytes: Uint8Array
-): boolean {
-  if (
-    pending.identity.sourceImageId !== identity.sourceImageId ||
-    pending.identity.sopInstanceUID !== identity.sopInstanceUID ||
-    pending.identity.frameNumber !== identity.frameNumber ||
-    pending.bytes.length !== bytes.length
-  ) {
-    return false;
-  }
-  for (let i = 0; i < bytes.length; i++) {
-    if (pending.bytes[i] !== bytes[i]) {
-      return false;
-    }
-  }
-  return true;
-}
-
-/**
- * Decode a measurement-only image from caller-owned full Part 10 bytes.
- *
- * Metadata and pixels are extracted only from copied Part 10 bytes. This path
- * never consults source metadata or performs a WADO network request. The
- * measurementImageId is a separate Cornerstone cache key, so normal rendering
- * images and their metadata remain untouched. Metadata lives until decache.
- * Use a frame-qualified measurement ID for multiframe measurement resolvers.
- * Default-option in-flight loads deduplicate by exact bytes and identity;
- * explicitly configured decodes require their own cache key.
- * Decode is not abortable (cancelFn is undefined). Removing an in-flight cache
- * entry releases its metadata and prevents successful admission/reinsertion.
- */
-function loadMeasurementImageFromPart10(
-  measurementImageId: string,
-  part10: ArrayBuffer | Uint8Array,
-  identity: MeasurementImageIdentity,
-  options: DICOMLoaderImageOptions = {}
-): Types.IImageLoadObject {
-  let bytes: Uint8Array;
-  try {
-    if (
-      !measurementImageId ||
-      !identity?.sourceImageId ||
-      !identity.sopInstanceUID ||
-      !Number.isInteger(identity.frameNumber) ||
-      identity.frameNumber < 1
-    ) {
-      throw new Error('Invalid measurement image identity');
-    }
-    if (measurementImageId === identity.sourceImageId) {
-      throw new Error(
-        'Measurement imageId must be distinct from source imageId'
-      );
-    }
-    bytes = copyPart10Bytes(part10);
-
-    const pending = pendingMeasurementLoads.get(measurementImageId);
-    if (pending) {
-      if (
-        pending.allowDedupe &&
-        Object.keys(options).length === 0 &&
-        sameMeasurementRequest(pending, identity, bytes)
-      ) {
-        return pending.loadObject;
-      }
-      throw new Error('Measurement imageId is already loading different data');
-    }
-    if (
-      cache.getImageLoadObject(measurementImageId) ||
-      cache.getImage(measurementImageId)
-    ) {
-      throw new Error('Measurement imageId is already cached');
-    }
-
-    const sourceFrame = parseImageId(identity.sourceImageId).frame;
-    if (sourceFrame !== undefined && sourceFrame !== identity.frameNumber) {
-      throw new Error('Requested frame does not match source imageId');
-    }
-  } catch (error) {
-    return { promise: Promise.reject(error), cancelFn: undefined };
-  }
-
-  const start = Date.now();
-  let removeMetadata = () => {};
-  const promise = (async (): Promise<DICOMLoaderIImage> => {
-    const dataSet = parseDicom(bytes);
-    const actualSOPInstanceUID = dataSet.string('x00080018');
-    if (actualSOPInstanceUID !== identity.sopInstanceUID) {
-      throw new Error(
-        'Part 10 SOP Instance UID does not match requested identity'
-      );
-    }
-
-    const numberOfFrames = dataSet.intString('x00280008') ?? 1;
-    if (
-      !Number.isInteger(numberOfFrames) ||
-      numberOfFrames < 1 ||
-      identity.frameNumber > numberOfFrames
-    ) {
-      throw new Error('Requested frame is outside the Part 10 instance');
-    }
-
-    const pixelData = getPixelData(dataSet, identity.frameNumber - 1);
-    if (!pixelData?.length) {
-      throw new Error(
-        'Requested frame has no pixel data in supplied Part 10 bytes'
-      );
-    }
-
-    const transferSyntax = getDecodeTransferSyntax(dataSet);
-    if (!transferSyntax) {
-      throw new Error('Part 10 transfer syntax is missing');
-    }
-    removeMetadata = installMeasurementMetadata(
-      measurementImageId,
-      dataSet,
-      identity.frameNumber
-    );
-    const image = (await createImage(
-      measurementImageId,
-      pixelData,
-      transferSyntax,
-      { ...options }
-    )) as DICOMLoaderIImage;
-
-    image.imageId = measurementImageId;
-    // Match the loader's scaling defaults for a partial transform, while
-    // keeping a wholly absent transform unknown to the measurement resolver.
-    const modality = metaData.get('modalityLutModule', measurementImageId);
-    const hasRescale =
-      modality?.rescaleSlope !== undefined ||
-      modality?.rescaleIntercept !== undefined;
-    image.slope = hasRescale ? (modality.rescaleSlope ?? 1) : undefined;
-    image.intercept = hasRescale ? (modality.rescaleIntercept ?? 0) : undefined;
-    image.data = dataSet;
-    image.transferSyntaxUID = transferSyntax;
-    image.imageQualityStatus = ImageQualityStatus.FULL_RESOLUTION;
-    image.loadTimeInMS = Date.now() - start;
-    image.totalTimeInMS = image.loadTimeInMS;
-    return image;
-  })();
-
-  const loadObject: Types.IImageLoadObject = {
-    promise: promise as Promise<Types.IImage>,
-    cancelFn: undefined,
-    decache: () => removeMetadata(),
-  };
-  // Core captures the decode promise synchronously, but intentionally swallows
-  // admission errors. Expose a separate promise that verifies actual retention.
-  // Mutating this same load object keeps cache consumers on the strict promise
-  // without making the core's admission chain wait on itself.
-  const admission = cache.putImageLoadObject(measurementImageId, loadObject);
-  loadObject.promise = Promise.all([promise, admission])
-    .then(([image]) => {
-      if (cache.getImage(measurementImageId) !== image) {
-        throw new Error('Measurement image cache admission failed');
-      }
-      return image;
-    })
-    .catch((error) => {
-      removeMetadata();
-      throw error;
-    });
-  pendingMeasurementLoads.set(measurementImageId, {
-    identity: { ...identity },
-    bytes,
-    loadObject,
-    allowDedupe: Object.keys(options).length === 0,
-  });
-  const removePending = () => {
-    if (
-      pendingMeasurementLoads.get(measurementImageId)?.loadObject === loadObject
-    ) {
-      pendingMeasurementLoads.delete(measurementImageId);
-    }
-  };
-  loadObject.promise.then(removePending, removePending);
-
-  return loadObject;
-}
 
 // getPixelData already swapped a big endian frame, so the decoder must see little endian.
 function getDecodeTransferSyntax(dataSet: DataSet): string {
@@ -581,6 +361,5 @@ export {
   getLoaderForScheme,
   loadImage,
   loadImageFromNaturalizedMetadata,
-  loadMeasurementImageFromPart10,
   loadImageFromDataSet,
 };

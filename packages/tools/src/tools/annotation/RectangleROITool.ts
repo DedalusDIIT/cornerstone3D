@@ -8,7 +8,6 @@ import {
 import type { Types } from '@cornerstonejs/core';
 import { vec3 } from 'gl-matrix';
 
-import { getCalibratedLengthUnitsAndScale } from '../../utilities/getCalibratedUnits';
 import throttle from '../../utilities/throttle';
 import {
   addAnnotation,
@@ -50,6 +49,11 @@ import type { StyleSpecifier } from '../../types/AnnotationStyle';
 import { getPixelValueUnits } from '../../utilities/getPixelValueUnits';
 import { viewportSupportsImageSlices } from '../../utilities/viewportCapabilities';
 import { isViewportPreScaled } from '../../utilities/viewport/isViewportPreScaled';
+import {
+  measurementROICalibration,
+  measurementSourceForTarget,
+  measurementVoxelManager,
+} from '../../utilities/measurementSourceForTarget';
 import { BasicStatsCalculator } from '../../utilities/math/basic';
 import { getStyleProperty } from '../../stateManagement/annotation/config/helpers';
 import { defaultAreaGetTextLines } from '../../utilities/defaultGetTextLines';
@@ -860,7 +864,9 @@ class RectangleROITool extends AnnotationTool {
     for (let i = 0; i < targetIds.length; i++) {
       const targetId = targetIds[i];
 
-      const image = this.getTargetImageData(targetId);
+      const source = measurementSourceForTarget(viewport, targetId);
+      const dicomSource = source?.kind === 'dicom' ? source : undefined;
+      const image = dicomSource?.imageData ?? this.getTargetImageData(targetId);
 
       // If image does not exists for the targetId, skip. This can be due
       // to various reasons such as if the target was a volumeViewport, and
@@ -893,8 +899,10 @@ class RectangleROITool extends AnnotationTool {
       if (!isHandleOutsideTarget) {
         // Calculate index bounds to iterate over
 
-        const handles = [pos1Index, pos2Index];
-        const calibrate = getCalibratedLengthUnitsAndScale(image, handles);
+        const calibrate = measurementROICalibration(dicomSource, image, [
+          continuousIndexHandles[0],
+          continuousIndexHandles[3],
+        ]);
 
         const width = RectangleROITool.calculateLengthInIndex(calibrate, [
           continuousIndexHandles[0],
@@ -904,7 +912,15 @@ class RectangleROITool extends AnnotationTool {
           continuousIndexHandles[0],
           continuousIndexHandles[2],
         ]);
-        const area = Math.abs(width * height);
+        const [origin, x, y] = continuousIndexHandles;
+        const area =
+          'isSpatialUltrasound' in calibrate && calibrate.isSpatialUltrasound
+            ? Math.abs(
+                (x[0] - origin[0]) * (y[1] - origin[1]) -
+                  (x[1] - origin[1]) * (y[0] - origin[0])
+              ) /
+              (calibrate.scale * calibrate.scaleY)
+            : Math.abs(width * height);
         const { areaUnit } = calibrate;
 
         const pixelUnitsOptions = {
@@ -917,11 +933,13 @@ class RectangleROITool extends AnnotationTool {
           ),
         };
 
-        const modalityUnit = getPixelValueUnits(
-          metadata.Modality,
-          annotation.metadata.referencedImageId,
-          pixelUnitsOptions
-        );
+        const modalityUnit = dicomSource
+          ? dicomSource.rescaledUnits
+          : getPixelValueUnits(
+              metadata.Modality,
+              annotation.metadata.referencedImageId,
+              pixelUnitsOptions
+            );
 
         // The older code walked the index bounding box and applied no shape
         // test, which is exact only while the rectangle stays aligned with the
@@ -932,7 +950,9 @@ class RectangleROITool extends AnnotationTool {
           image,
           // Statistics are over scalar values. A colour volume gives an
           // RGB triple, which no statistic here consumes.
-          voxelManager: voxelManager as Types.IVoxelManager<number>,
+          voxelManager: dicomSource
+            ? measurementVoxelManager(dicomSource)
+            : (voxelManager as Types.IVoxelManager<number>),
           // The four corners bound the rectangle.
           points: worldHandles as Types.Point3[],
           createShape: ({ volume, planePoint, viewPlaneNormal }) => {

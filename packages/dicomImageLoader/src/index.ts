@@ -19,6 +19,7 @@ import { default as isColorImage } from './shared/isColorImage';
 import { default as isJPEGBaseline8BitColor } from './imageLoader/isJPEGBaseline8BitColor';
 import { default as getPixelData } from './imageLoader/wadors/getPixelData';
 import { default as prefetchPart10Instance } from './imageLoader/prefetchPart10Instance';
+import { loadMeasurementImageFromPart10 } from './imageLoader/wadouri/loadImage';
 import { internal } from './imageLoader/internal/index';
 import * as constants from './constants';
 import type * as Types from './types';
@@ -45,6 +46,7 @@ const cornerstoneDICOMImageLoader = {
   getImageFrame,
   getPixelData,
   prefetchPart10Instance,
+  loadMeasurementImageFromPart10,
   getMinMax,
   isColorImage,
   isJPEGBaseline8BitColor,
@@ -72,6 +74,7 @@ export {
   getImageFrame,
   getPixelData,
   prefetchPart10Instance,
+  loadMeasurementImageFromPart10,
   getMinMax,
   isColorImage,
   isJPEGBaseline8BitColor,
@@ -83,5 +86,6 @@ export {
 };
 
 export type { Types };
+export type { MeasurementImageIdentity } from './imageLoader/wadouri/loadImage';
 
 export default cornerstoneDICOMImageLoader;

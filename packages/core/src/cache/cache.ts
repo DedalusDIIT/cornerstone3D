@@ -35,6 +35,7 @@ const ONE_GB = 1073741824;
 class Cache {
   // used to store image data (2d)
   private readonly _imageCache = new Map<string, ICachedImage>();
+  private readonly _imagePinOwners = new Map<string, Set<string>>();
   // used to store volume data (3d)
   private readonly _volumeCache = new Map<string, ICachedVolume>();
   // used to store the reverse lookup from imageIds to volumeId
@@ -102,7 +103,7 @@ class Cache {
    * Determines if the cache can accommodate the requested byte size.
    *
    * This method calculates the available space by considering both unallocated space
-   * and the potential space that can be freed by purging non-shared images.
+   * and the potential space that can be freed by purging unpinned, non-shared images.
    * It returns true if this available space exceeds the requested byteLength.
    *
    * @param byteLength - The number of bytes to be cached.
@@ -117,7 +118,7 @@ class Cache {
 
     const purgableImageBytes = Array.from(this._imageCache.values()).reduce(
       (total, image) => {
-        if (!image.sharedCacheKey) {
+        if (!image.sharedCacheKey && !this.isImagePinned(image.imageId)) {
           return total + image.sizeInBytes;
         }
         return total;
@@ -154,11 +155,54 @@ class Cache {
   }
 
   /**
+   * Prevents eviction of an image for an owner. The image may not be cached
+   * yet. Repeating the same owner is idempotent; each owner must release its
+   * own pin. Use a distinct owner for each independent lifetime, including
+   * after cancellation. A pin does not guarantee cache admission. Failure to
+   * load or admit a new image, forced removal, and purge clear its pins.
+   * A failed progressive reload keeps the previously retained image and pins.
+   * Callers must release pins for requests that are never started.
+   */
+  public pinImage(imageId: string, owner: string): void {
+    if (!imageId || !owner) {
+      throw new Error('pinImage requires an imageId and owner');
+    }
+
+    let owners = this._imagePinOwners.get(imageId);
+    if (!owners) {
+      owners = new Set<string>();
+      this._imagePinOwners.set(imageId, owners);
+    }
+    owners.add(owner);
+  }
+
+  /** Releases one owner's pin, without affecting other owners. */
+  public unpinImage(imageId: string, owner: string): void {
+    if (!imageId || !owner) {
+      throw new Error('unpinImage requires an imageId and owner');
+    }
+
+    const owners = this._imagePinOwners.get(imageId);
+    owners?.delete(owner);
+    if (owners?.size === 0) {
+      this._imagePinOwners.delete(imageId);
+    }
+  }
+
+  /** Returns whether at least one owner has pinned this image ID. */
+  public isImagePinned(imageId: string): boolean {
+    if (!imageId) {
+      throw new Error('isImagePinned requires an imageId');
+    }
+    return this._imagePinOwners.has(imageId);
+  }
+
+  /**
    * Deletes the imageId from the image cache
    *
    * @param imageId - imageId
    *
-   * @throws Error if the image is part of a shared cache key
+   * @throws Error if the image is pinned or part of a shared cache key
    */
   private _decacheImage = (imageId: string, force = false) => {
     const cachedImage = this._imageCache.get(imageId);
@@ -171,6 +215,10 @@ class Cache {
       throw new Error(
         'Cannot decache an image with a shared cache key. You need to manually decache the volume first.'
       );
+    }
+
+    if (this.isImagePinned(imageId) && !force) {
+      throw new Error('Cannot decache a pinned image without force.');
     }
 
     const { imageLoadObject } = cachedImage;
@@ -192,6 +240,7 @@ class Cache {
     }
 
     this._imageCache.delete(imageId);
+    this._imagePinOwners.delete(imageId);
   };
 
   /**
@@ -238,7 +287,7 @@ class Cache {
   };
 
   /**
-   * Deletes all the images and volumes in the cache
+   * Deletes all the images and volumes in the cache, including pending pins.
    *
    * Relevant events are fired for each decached image (IMAGE_CACHE_IMAGE_REMOVED) and
    * the decached volume (VOLUME_CACHE_VOLUME_REMOVED).
@@ -264,6 +313,8 @@ class Cache {
 
       triggerEvent(eventTarget, Events.IMAGE_CACHE_IMAGE_REMOVED, { imageId });
     }
+
+    this._imagePinOwners.clear();
   };
 
   /**
@@ -323,7 +374,8 @@ class Cache {
     }
 
     const cachedImages = Array.from(this._imageCache.values()).filter(
-      (cachedImage) => !cachedImage.sharedCacheKey
+      (cachedImage) =>
+        !cachedImage.sharedCacheKey && !this.isImagePinned(cachedImage.imageId)
     );
 
     // Cache size has been exceeded, create list of images sorted by timeStamp
@@ -355,6 +407,10 @@ class Cache {
     // Remove images (that are not related to the volume) from volatile cache
     // until the requested number of bytes become available
     for (const imageId of imageIdsToPurge) {
+      const current = this._imageCache.get(imageId);
+      if (!current || current.sharedCacheKey || this.isImagePinned(imageId)) {
+        continue;
+      }
       this.removeImageLoadObject(imageId);
 
       triggerEvent(eventTarget, Events.IMAGE_CACHE_IMAGE_REMOVED, { imageId });
@@ -369,6 +425,10 @@ class Cache {
     // Remove volume-image Ids from volatile cache until the requested number of bytes
     // become available
     for (const imageId of cachedImageIds) {
+      const current = this._imageCache.get(imageId);
+      if (!current || current.sharedCacheKey || this.isImagePinned(imageId)) {
+        continue;
+      }
       this.removeImageLoadObject(imageId);
 
       triggerEvent(eventTarget, Events.IMAGE_CACHE_IMAGE_REMOVED, { imageId });
@@ -379,9 +439,7 @@ class Cache {
       }
     }
 
-    // Technically we should not reach here, since isCacheable will throw an
-    // error if unallocated + volatile (image) cache cannot fit the upcoming
-    // number of bytes
+    // Eviction event handlers may change ownership while the cache is purged.
   }
 
   /**
@@ -396,7 +454,7 @@ class Cache {
     image: IImage,
     cachedImage: ICachedImage
   ): void {
-    if (!this._imageCache.has(imageId)) {
+    if (this._imageCache.get(imageId) !== cachedImage) {
       log.warn(
         'The image was purged from the cache before it completed loading.'
       );
@@ -404,8 +462,7 @@ class Cache {
     }
 
     if (!image) {
-      log.warn('Image is undefined');
-      return;
+      throw new Error('_putImageCommon: image is undefined');
     }
 
     if (image.sizeInBytes === undefined || Number.isNaN(image.sizeInBytes)) {
@@ -417,25 +474,40 @@ class Cache {
       throw new Error('_putImageCommon: image.sizeInBytes is not a number');
     }
 
-    // check if there is enough space in unallocated + image Cache
-    if (!this.isCacheable(image.sizeInBytes)) {
+    const additionalBytes = Math.max(
+      0,
+      image.sizeInBytes - cachedImage.sizeInBytes
+    );
+    const throwCacheSizeExceeded = () => {
       const eventDetails: EventTypes.CacheSizeExceededEventDetail = {
         imageId,
         sizeInBytes: image.sizeInBytes,
       };
       triggerEvent(eventTarget, Events.CACHE_SIZE_EXCEEDED, eventDetails);
       throw new Error(Events.CACHE_SIZE_EXCEEDED);
+    };
+
+    // Pinned and volume-owned images cannot contribute space for eviction.
+    if (!this.isCacheable(additionalBytes)) {
+      throwCacheSizeExceeded();
     }
 
-    // if there is, decache if necessary
-    this.decacheIfNecessaryUntilBytesAvailable(image.sizeInBytes);
+    const available =
+      this.decacheIfNecessaryUntilBytesAvailable(additionalBytes);
+    if (available === undefined || available < additionalBytes) {
+      throwCacheSizeExceeded();
+    }
+    if (this._imageCache.get(imageId) !== cachedImage) {
+      return;
+    }
 
     cachedImage.loaded = true;
 
     cachedImage.image = image;
     this._imageGeneration++;
+    const sizeDifference = image.sizeInBytes - cachedImage.sizeInBytes;
     cachedImage.sizeInBytes = image.sizeInBytes;
-    this.incrementImageCacheSize(cachedImage.sizeInBytes);
+    this.incrementImageCacheSize(sizeDifference);
     const eventDetails: EventTypes.ImageCacheImageAddedEventDetail = {
       image: cachedImage,
     };
@@ -450,7 +522,8 @@ class Cache {
 
     triggerEvent(eventTarget, Events.IMAGE_CACHE_IMAGE_ADDED, eventDetails);
 
-    cachedImage.sharedCacheKey = image.sharedCacheKey;
+    cachedImage.sharedCacheKey =
+      image.sharedCacheKey ?? cachedImage.sharedCacheKey;
   }
 
   /**
@@ -515,10 +588,10 @@ class Cache {
       ...alreadyCached,
       loaded: false,
       imageId,
-      sharedCacheKey: undefined,
+      sharedCacheKey: alreadyCached?.sharedCacheKey,
       imageLoadObject,
       timeStamp: Date.now(),
-      sizeInBytes: 0,
+      sizeInBytes: alreadyCached?.sizeInBytes ?? 0,
     };
 
     // For some reason we need to put it here after the rework of volumes
@@ -550,7 +623,12 @@ class Cache {
     cachedImage: ICachedImage
   ): void {
     if (this._imageCache.get(imageId) === cachedImage) {
+      if (cachedImage.image && cachedImage.sizeInBytes > 0) {
+        cachedImage.imageLoadObject = null;
+        return;
+      }
       this._imageCache.delete(imageId);
+      this._imagePinOwners.delete(imageId);
     }
   }
 
@@ -915,8 +993,13 @@ class Cache {
       throw new Error(Events.CACHE_SIZE_EXCEEDED);
     }
 
-    // if there is, decache if necessary
-    this.decacheIfNecessaryUntilBytesAvailable(geometry.sizeInBytes);
+    // Ownership can change while eviction events are being dispatched.
+    const available = this.decacheIfNecessaryUntilBytesAvailable(
+      geometry.sizeInBytes
+    );
+    if (available === undefined || available < geometry.sizeInBytes) {
+      throw new Error(Events.CACHE_SIZE_EXCEEDED);
+    }
 
     cachedGeometry.loaded = true;
     cachedGeometry.geometry = geometry;
@@ -1180,12 +1263,14 @@ class Cache {
   };
 
   /**
-   * Sets a partial image qualty to use, allowing another load to occur.
+   * Sets a partial image quality to use, allowing another load to occur.
    * If the partialImage is not defined, will use any current image defined.
    * This will ONLY replace the current image if the quality is at least as
    * good.
    * This will not cancel any in flight requests, but will remove any partial
    * loaded requests.
+   * A retained image remains accounted while a progressive reload is pending.
+   * An explicit partial replacement of retained pixels is rejected.
    *
    * @param imageId - image ID
    * @param partialImage - partial image to use
@@ -1195,13 +1280,10 @@ class Cache {
     partialImage?: IImage,
     removeImageLoadObject = false
   ) {
-    if (partialImage) {
-      this._imageGeneration++;
-    }
-
     const cachedImage = this._imageCache.get(imageId);
     if (!cachedImage) {
       if (partialImage) {
+        this._imageGeneration++;
         this._imageCache.set(imageId, {
           image: partialImage,
           imageId,
@@ -1212,11 +1294,34 @@ class Cache {
       }
       return;
     }
+    if (
+      this.isImagePinned(imageId) &&
+      cachedImage.sizeInBytes > 0 &&
+      partialImage &&
+      partialImage !== cachedImage.image
+    ) {
+      throw new Error('Cannot replace a retained image with a partial image.');
+    }
+    if (partialImage) {
+      this._imageGeneration++;
+    }
+    if (
+      !cachedImage.loaded &&
+      !this.isImagePinned(imageId) &&
+      cachedImage.sizeInBytes > 0 &&
+      partialImage &&
+      partialImage !== cachedImage.image
+    ) {
+      this.incrementImageCacheSize(-cachedImage.sizeInBytes);
+      cachedImage.sizeInBytes = 0;
+    }
     if (cachedImage.loaded) {
       cachedImage.loaded = false;
       cachedImage.imageLoadObject = null;
-      this.incrementImageCacheSize(-cachedImage.sizeInBytes);
-      cachedImage.sizeInBytes = 0;
+      if (!this.isImagePinned(imageId)) {
+        this.incrementImageCacheSize(-cachedImage.sizeInBytes);
+        cachedImage.sizeInBytes = 0;
+      }
       cachedImage.image = partialImage || cachedImage.image;
     } else {
       if (removeImageLoadObject) {

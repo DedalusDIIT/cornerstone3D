@@ -16,6 +16,8 @@ import {
 } from '@cornerstonejs/core';
 
 import { getToolGroup } from '../store/ToolGroupManager';
+import getViewportICamera from '../utilities/getViewportICamera';
+import { resetViewportCamera } from '../utilities/setViewportCamera';
 
 import {
   addAnnotation,
@@ -28,7 +30,7 @@ import {
   drawLine as drawLineSvg,
 } from '../drawingSvg';
 import { state } from '../store/state';
-import { Events } from '../enums';
+import { Events, ToolModes } from '../enums';
 import { getViewportIdsWithToolToRender } from '../utilities/viewportFilters';
 import {
   resetElementCursor,
@@ -58,7 +60,14 @@ import {
   getOrientationFromNormal,
   computePlanePlaneIntersection,
   findLineBoundsIntersection,
+  getViewCropPlanes,
+  setCropClippingPlanes,
 } from '../utilities/volumeCropping';
+import { utilities as cornerstoneUtilities } from '@cornerstonejs/core';
+
+const cs3dLogger = cornerstoneUtilities.logger.toolsLog.getLogger(
+  'tools.VolumeCroppingControlTool'
+);
 
 type ReferenceLine = [
   viewport: {
@@ -176,6 +185,7 @@ class VolumeCroppingControlTool extends AnnotationTool {
   static toolName;
   seriesInstanceUID?: string;
   clippingPlanes: ClippingPlane[] = [];
+  disjointSegmentation = false;
   _getReferenceLineColor?: (viewportId: string) => string;
   _getReferenceLineControllable?: (viewportId: string) => boolean;
   constructor(
@@ -235,7 +245,7 @@ class VolumeCroppingControlTool extends AnnotationTool {
       }
       const volumeActors = viewport.getActors();
       if (!volumeActors || !volumeActors.length) {
-        console.warn(
+        cs3dLogger.warn(
           `VolumeCroppingControlTool: No volume actors found in viewport ${viewportId}.`
         );
         return;
@@ -259,7 +269,7 @@ class VolumeCroppingControlTool extends AnnotationTool {
     viewportId,
   }: Types.IViewportId): void => {
     if (!renderingEngineId || !viewportId) {
-      console.warn(
+      cs3dLogger.warn(
         'VolumeCroppingControlTool: Missing renderingEngineId or viewportId'
       );
       return;
@@ -284,7 +294,7 @@ class VolumeCroppingControlTool extends AnnotationTool {
     }
 
     const { element } = viewport;
-    const { position, focalPoint } = viewport.getCamera();
+    const { position, focalPoint } = getViewportICamera(viewport);
 
     // Check if there is already annotation for this viewport
     let annotations = this._getAnnotations(enabledElement);
@@ -300,7 +310,7 @@ class VolumeCroppingControlTool extends AnnotationTool {
 
     // Determine orientation from camera normal, fallback to viewportId string
     const orientation = getOrientationFromNormal(
-      viewport.getCamera().viewPlaneNormal
+      getViewportICamera(viewport).viewPlaneNormal
     );
 
     const annotation = {
@@ -391,12 +401,28 @@ class VolumeCroppingControlTool extends AnnotationTool {
       Events.VOLUMECROPPING_TOOL_CHANGED,
       this._onSphereMoved
     );
+    // Asks the VolumeCroppingTool for its current planes and disjoint state.
+    triggerEvent(eventTarget, Events.VOLUMECROPPINGCONTROL_TOOL_CHANGED, {
+      toolGroupId: this.toolGroupId,
+      viewportsInfo: this._getViewportsInfo(),
+      seriesInstanceUID: this.seriesInstanceUID,
+    });
   }
 
   onSetToolDisabled() {
     const viewportsInfo = this._getViewportsInfo();
 
     this._unsubscribeToViewportNewVolumeSet(viewportsInfo);
+    viewportsInfo.forEach(({ viewportId, renderingEngineId }) => {
+      const enabledElement = getEnabledElementByIds(
+        viewportId,
+        renderingEngineId
+      );
+      if (enabledElement) {
+        this._updateDisjointSegmentation(enabledElement.viewport, false);
+      }
+    });
+    this.disjointSegmentation = false;
 
     eventTarget.removeEventListener(
       Events.VOLUMECROPPING_TOOL_CHANGED,
@@ -436,7 +462,7 @@ class VolumeCroppingControlTool extends AnnotationTool {
       const resetToCenter = true;
       const resetRotation = true;
       const suppressEvents = true;
-      viewport.resetCamera({
+      resetViewportCamera(viewport, {
         resetPan,
         resetZoom,
         resetToCenter,
@@ -461,7 +487,7 @@ class VolumeCroppingControlTool extends AnnotationTool {
 
   _initializeViewports = (viewportsInfo: Types.IViewportId[]): void => {
     if (!viewportsInfo?.length || !viewportsInfo[0]) {
-      console.warn(
+      cs3dLogger.warn(
         'VolumeCroppingControlTool: No valid viewportsInfo for initialization.'
       );
       return;
@@ -475,7 +501,10 @@ class VolumeCroppingControlTool extends AnnotationTool {
       viewportsInfo.map(({ viewportId }) => viewportId)
     );
   };
-  _syncWithVolumeCroppingTool(originalClippingPlanes: ClippingPlane[]) {
+  _syncWithVolumeCroppingTool(
+    originalClippingPlanes: ClippingPlane[],
+    disjointSegmentation = false
+  ) {
     if (
       !originalClippingPlanes ||
       originalClippingPlanes.length < NUM_CLIPPING_PLANES
@@ -484,6 +513,8 @@ class VolumeCroppingControlTool extends AnnotationTool {
     }
 
     this.clippingPlanes = copyClippingPlanes(originalClippingPlanes);
+    // A disabled control tool does not track the camera, so it must not split.
+    disjointSegmentation &&= this.mode !== ToolModes.Disabled;
 
     const viewportsInfo = this._getViewportsInfo();
     viewportsInfo.forEach(({ viewportId, renderingEngineId }) => {
@@ -500,13 +531,89 @@ class VolumeCroppingControlTool extends AnnotationTool {
             );
           }
         });
+        this._updateDisjointSegmentation(
+          enabledElement.viewport,
+          disjointSegmentation
+        );
       }
     });
+    this.disjointSegmentation = disjointSegmentation;
 
     triggerAnnotationRenderForViewportIds(
       viewportsInfo.map(({ viewportId }) => viewportId)
     );
   }
+
+  /**
+   * Shows the other actors inside the crop rectangle and the segmentation
+   * actors (the actors with a `representationUID`) outside it, or restores
+   * both. A slice outside the crop box depth shows only the segmentation.
+   * The crop planes go after the two slab planes of the volume mappers.
+   *
+   * The depth test uses the slice centre (the focal point). For a crop box that
+   * crosses an oblique slice, an exact split needs 2 slab and 6 crop planes,
+   * more than the vtk.js limit of 6.
+   */
+  _updateDisjointSegmentation(viewport: Types.IViewport, enabled: boolean) {
+    if (
+      (!enabled && !this.disjointSegmentation) ||
+      viewport.type === Enums.ViewportType.VOLUME_3D ||
+      this.clippingPlanes.length < NUM_CLIPPING_PLANES
+    ) {
+      return;
+    }
+    const { viewPlaneNormal, focalPoint } = getViewportICamera(viewport);
+    const { inPlane, depth } = getViewCropPlanes(
+      this.clippingPlanes,
+      viewPlaneNormal
+    );
+    const excludingPlane = depth.find(
+      ({ origin, normal }) =>
+        vtkMath.dot(vtkMath.subtract(focalPoint, origin, [0, 0, 0]), normal) < 0
+    );
+    viewport.getActors().forEach(({ actor, representationUID }) => {
+      let planes = null;
+      // The combined image and labelmap actor of edge projection stays unsplit.
+      const mapper = actor.getMapper() as { getBlendMode?: () => number };
+      if (
+        mapper?.getBlendMode?.() ===
+        Enums.BlendModes.LABELMAP_EDGE_PROJECTION_BLEND
+      ) {
+        setCropClippingPlanes(actor, null, { keepCount: 2 });
+        return;
+      }
+      if (enabled && representationUID) {
+        planes = excludingPlane ? null : inPlane;
+      } else if (enabled) {
+        // No image on this slice: the plane, moved far along its normal, clips the whole slab.
+        planes = excludingPlane
+          ? [
+              {
+                origin: excludingPlane.origin.map(
+                  (value, i) => value + excludingPlane.normal[i] * 1e6
+                ) as Types.Point3,
+                normal: excludingPlane.normal,
+              },
+            ]
+          : inPlane;
+      }
+      setCropClippingPlanes(actor, planes, {
+        keepCount: 2,
+        invert: !!representationUID,
+      });
+    });
+    viewport.render();
+  }
+
+  onCameraModified = (evt) => {
+    const element = evt.detail?.element ?? evt.currentTarget;
+    const { viewport } = getEnabledElement(element) || {};
+    if (viewport) {
+      this._updateDisjointSegmentation(viewport, this.disjointSegmentation);
+    }
+  };
+
+  _onActorsChanged = (evt) => this.onCameraModified(evt);
 
   /**
    * addNewAnnotation is called when the user clicks on the image.
@@ -680,10 +787,13 @@ class VolumeCroppingControlTool extends AnnotationTool {
     const enabledElement = getEnabledElement(element);
     // Use orientation property for matching
     let orientation = null;
-    if (enabledElement.viewport && enabledElement.viewport.getCamera) {
-      orientation = getOrientationFromNormal(
-        enabledElement.viewport.getCamera().viewPlaneNormal
-      );
+    if (enabledElement.viewport) {
+      // Use the lane-agnostic camera read so orientation also resolves on native
+      // (generic) viewports, which do not expose the legacy getCamera method.
+      const { viewPlaneNormal } = getViewportICamera(enabledElement.viewport);
+      if (viewPlaneNormal) {
+        orientation = getOrientationFromNormal(viewPlaneNormal);
+      }
     }
 
     // Filter annotations for this orientation
@@ -735,7 +845,7 @@ class VolumeCroppingControlTool extends AnnotationTool {
     const { viewport, renderingEngine } = enabledElement;
     const { element } = viewport;
     const annotations = this._getAnnotations(enabledElement);
-    const camera = viewport.getCamera();
+    const camera = getViewportICamera(viewport);
     const filteredToolAnnotations =
       this.filterInteractableAnnotationsForElement(element, annotations);
 
@@ -996,7 +1106,10 @@ class VolumeCroppingControlTool extends AnnotationTool {
 
   _onSphereMoved = (evt) => {
     if (evt.detail.originalClippingPlanes) {
-      this._syncWithVolumeCroppingTool(evt.detail.originalClippingPlanes);
+      this._syncWithVolumeCroppingTool(
+        evt.detail.originalClippingPlanes,
+        !!evt.detail.disjointSegmentation
+      );
     } else {
       if (evt.detail.seriesInstanceUID !== this.seriesInstanceUID) {
         return;
@@ -1046,6 +1159,10 @@ class VolumeCroppingControlTool extends AnnotationTool {
         Enums.Events.VOLUME_VIEWPORT_NEW_VOLUME,
         this._onNewVolume
       );
+      element.removeEventListener(
+        Enums.Events.ACTORS_CHANGED,
+        this._onActorsChanged
+      );
     });
   }
 
@@ -1060,6 +1177,11 @@ class VolumeCroppingControlTool extends AnnotationTool {
       element.addEventListener(
         Enums.Events.VOLUME_VIEWPORT_NEW_VOLUME,
         this._onNewVolume
+      );
+      // A segmentation that is added or re-created later gets the split.
+      element.addEventListener(
+        Enums.Events.ACTORS_CHANGED,
+        this._onActorsChanged
       );
     });
   }

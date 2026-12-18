@@ -4,22 +4,30 @@ import {
   eventTarget,
   getEnabledElement,
   getEnabledElementByIds,
+  utilities as csUtils,
 } from '@cornerstonejs/core';
 import type { Types } from '@cornerstonejs/core';
 import { mat4, vec3 } from 'gl-matrix';
 import type { EventTypes, PublicToolProps, ToolProps } from '../types';
 import { BaseTool } from './base';
 import { getToolGroup } from '../store/ToolGroupManager';
+import getViewportICamera from '../utilities/getViewportICamera';
+import setViewportCamera, {
+  resetViewportCamera,
+} from '../utilities/setViewportCamera';
+import {
+  applyViewportPresentation,
+  getViewportPresentation,
+} from '../utilities/viewportPresentation';
+import armVolume3DInteraction from '../utilities/armVolume3DInteraction';
 
 class TrackballRotateTool extends BaseTool {
   static toolName;
   touchDragCallback: (evt: EventTypes.InteractionEventType) => void;
   mouseDragCallback: (evt: EventTypes.InteractionEventType) => void;
-  cleanUp: () => void;
   _resizeObservers = new Map();
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   _viewportAddedListener: (evt: any) => void;
-  _hasResolutionChanged = false;
 
   constructor(
     toolProps: PublicToolProps = {},
@@ -27,7 +35,8 @@ class TrackballRotateTool extends BaseTool {
       supportedInteractionTypes: ['Mouse', 'Touch'],
       configuration: {
         rotateIncrementDegrees: 2,
-        rotateSampleDistanceFactor: 2, // Factor to increase sample distance (lower resolution) when rotating
+        // Applied under fixedSampleDistance policy; ignored under targetFps.
+        rotateSampleDistanceFactor: 2,
       },
     }
   ) {
@@ -37,43 +46,12 @@ class TrackballRotateTool extends BaseTool {
   }
 
   preMouseDownCallback = (evt: EventTypes.InteractionEventType) => {
-    const eventDetail = evt.detail;
-    const { element } = eventDetail;
-    const enabledElement = getEnabledElement(element);
-    const { viewport } = enabledElement;
-    const actorEntry = viewport.getDefaultActor();
-    const actor = actorEntry.actor as Types.VolumeActor;
-    const mapper = actor.getMapper();
-
-    const hasSampleDistance =
-      'getSampleDistance' in mapper || 'getCurrentSampleDistance' in mapper;
-
-    if (!hasSampleDistance) {
-      return true;
-    }
-
-    const originalSampleDistance = mapper.getSampleDistance();
-
-    if (!this._hasResolutionChanged) {
-      const { rotateSampleDistanceFactor } = this.configuration;
-      mapper.setSampleDistance(
-        originalSampleDistance * rotateSampleDistanceFactor
-      );
-      this._hasResolutionChanged = true;
-
-      if (this.cleanUp !== null) {
-        // Clean up previous event listener
-        document.removeEventListener('mouseup', this.cleanUp);
-      }
-
-      this.cleanUp = () => {
-        mapper.setSampleDistance(originalSampleDistance);
-        viewport.render();
-        this._hasResolutionChanged = false;
-      };
-
-      document.addEventListener('mouseup', this.cleanUp, { once: true });
-    }
+    const { element } = evt.detail;
+    // Viewport policy owns interactive LOD; tool may supply fixed multiplier.
+    // lossyDownsampling.interactive is honored inside beginVolume3DInteraction.
+    armVolume3DInteraction(element, {
+      sampleDistanceFactor: this.configuration.rotateSampleDistanceFactor,
+    });
     return true;
   };
 
@@ -108,11 +86,11 @@ class TrackballRotateTool extends BaseTool {
             }
             const { viewport } = element;
 
-            const viewPresentation = viewport.getViewPresentation();
+            const viewPresentation = getViewportPresentation(viewport);
 
-            viewport.resetCamera();
+            resetViewportCamera(viewport);
 
-            viewport.setViewPresentation(viewPresentation);
+            applyViewportPresentation(viewport, viewPresentation);
             viewport.render();
           });
 
@@ -177,7 +155,7 @@ class TrackballRotateTool extends BaseTool {
     mat4.rotate(transform, transform, angle, axis);
     vec3.transformMat4(newViewUp, viewUp, transform);
 
-    viewport.setCamera({
+    setViewportCamera(viewport, {
       position: newPosition,
       viewUp: newViewUp,
       focalPoint: newFocalPoint,
@@ -192,7 +170,7 @@ class TrackballRotateTool extends BaseTool {
     const enabledElement = getEnabledElement(element);
     const { viewport } = enabledElement;
 
-    const camera = viewport.getCamera();
+    const camera = getViewportICamera(viewport);
     const width = element.clientWidth;
     const height = element.clientHeight;
 

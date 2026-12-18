@@ -1,10 +1,5 @@
-import type { Types, VolumeViewport3D } from '@cornerstonejs/core';
-import {
-  RenderingEngine,
-  Enums,
-  setVolumesForViewports,
-  volumeLoader,
-} from '@cornerstonejs/core';
+import type { LegacyVolumeViewport3D, Types } from '@cornerstonejs/core';
+import * as cornerstone from '@cornerstonejs/core';
 import {
   initDemo,
   createImageIdsAndCacheMetaData,
@@ -15,6 +10,7 @@ import {
   addToggleButtonToToolbar,
   addSliderToToolbar,
 } from '../../../../utils/demo/helpers';
+import { fillVolumeLabelmapWithMockData } from '../../../../utils/test/testUtils';
 
 import * as cornerstoneTools from '@cornerstonejs/tools';
 
@@ -35,8 +31,11 @@ const {
   OrientationControllerTool,
   StackScrollTool,
   CrosshairsTool,
+  segmentation,
 } = cornerstoneTools;
 
+const { RenderingEngine, Enums, setVolumesForViewports, volumeLoader } =
+  cornerstone;
 const { MouseBindings, KeyboardBindings } = csToolsEnums;
 const { ViewportType } = Enums;
 
@@ -44,6 +43,7 @@ const { ViewportType } = Enums;
 const volumeName = 'CT_VOLUME_ID'; // Id of the volume less loader prefix
 const volumeLoaderScheme = 'cornerstoneStreamingImageVolume'; // Loader id which defines which volume loader to use
 const volumeId = `${volumeLoaderScheme}:${volumeName}`; // VolumeId with loader id + volume id
+const segmentationId = 'CROP_SEGMENTATION_ID';
 const toolGroupId = 'MY_TOOLGROUP_ID';
 const toolGroupIdVRT = 'MY_TOOLGROUP_VRT_ID';
 
@@ -101,8 +101,8 @@ const renderingEngineId = 'myRenderingEngine';
 /////////////////////////////////////////
 // ======== Set up page ======== //
 setTitleAndDescription(
-  'Volume Cropping with Orientation Controller',
-  'Here we demonstrate how to crop a 3D  volume with 6 clipping planes and an orientation controller. Use shift-drag to rotate the planes.'
+  'Volume Cropping and Orientation Controller',
+  'Demonstrates the volume cropping and the orientation controller tools in a volume3d viewport along with the volume cropping control tool in 1 to 3 orthographic viewports.'
 );
 
 const size = '400px';
@@ -169,14 +169,42 @@ instructions.innerText = `
   Basic controls:
   - Click/Drag the spheres in 3D or reference lines in the orthographic viewports.
   - Rotate, pan or zoom the 3D viewport using the mouse.
-  - Shift+Drag in the 3D viewport to rotate the clipping planes.
   - Use the scroll wheel to scroll through the slices in the orthographic viewports.
   - Toggle the clipping planes, handles, and rotate clipping planes on drag.
+  - With the clipping planes on, toggle the disjoint segmentation: the volume shows inside the crop box and the segmentation shows only outside it.
   - Click on the faces/edges/corners of the beveled cube orientation widget to change the orientation.
   URL params: numViewports=1|2|3
   `;
 
 content.append(instructions);
+
+const rotateHintOverlay = document.createElement('div');
+rotateHintOverlay.textContent = 'Use SHIFT-drag to rotate the clipping planes.';
+rotateHintOverlay.style.position = 'absolute';
+rotateHintOverlay.style.top = '10px';
+rotateHintOverlay.style.left = '50%';
+rotateHintOverlay.style.transform = 'translateX(-50%)';
+rotateHintOverlay.style.padding = '4px 8px';
+rotateHintOverlay.style.backgroundColor = 'rgba(0, 0, 0, 0.55)';
+rotateHintOverlay.style.color = 'white';
+rotateHintOverlay.style.fontSize = '12px';
+rotateHintOverlay.style.borderRadius = '4px';
+rotateHintOverlay.style.pointerEvents = 'none';
+rotateHintOverlay.style.zIndex = '2';
+rotateHintOverlay.style.display = 'none';
+element4.appendChild(rotateHintOverlay);
+
+const updateRotateHintVisibility = () => {
+  const toolGroupVRT =
+    cornerstoneTools.ToolGroupManager.getToolGroup(toolGroupIdVRT);
+  const croppingTool = toolGroupVRT?.getToolInstance('VolumeCropping');
+  const isCroppingActive =
+    !!croppingTool &&
+    typeof croppingTool.getClippingPlanesVisible === 'function' &&
+    croppingTool.getClippingPlanesVisible();
+
+  rotateHintOverlay.style.display = isCroppingActive ? 'block' : 'none';
+};
 
 const croppingLabel = document.createElement('span');
 croppingLabel.textContent = 'Cropping:';
@@ -198,6 +226,7 @@ addToggleButtonToToolbar({
       croppingTool.setClippingPlanesVisible(
         !croppingTool.getClippingPlanesVisible()
       );
+      updateRotateHintVisibility();
     }
   },
 });
@@ -235,6 +264,21 @@ addToggleButtonToToolbar({
   },
 });
 
+addToggleButtonToToolbar({
+  title: 'Toggle Disjoint Segmentation',
+  defaultToggle: false,
+  container: planesRow,
+  onClick: () => {
+    const croppingTool =
+      cornerstoneTools.ToolGroupManager.getToolGroup(
+        toolGroupIdVRT
+      )?.getToolInstance('VolumeCropping');
+    croppingTool?.setDisjointSegmentation(
+      !croppingTool.getDisjointSegmentation()
+    );
+  },
+});
+
 const viewportColors = {
   [viewportId1]: 'rgb(200, 0, 0)',
   [viewportId2]: 'rgb(0, 200, 0)',
@@ -251,6 +295,34 @@ const viewportReferenceLineControllable = [
   viewportId2,
   viewportId3,
 ];
+
+type OrientationAppearancePreset = {
+  edgeColor: [number, number, number];
+  cornerColor: [number, number, number];
+  highlightColor: [number, number, number];
+  restingAmbient: number;
+  hoverAmbient: number;
+};
+
+const orientationAppearancePresets: Record<
+  string,
+  OrientationAppearancePreset
+> = {
+  default: {
+    edgeColor: [200, 200, 200],
+    cornerColor: [150, 150, 150],
+    highlightColor: [255, 255, 255],
+    restingAmbient: 1.0,
+    hoverAmbient: 1.0,
+  },
+  themed: {
+    edgeColor: [66, 111, 176],
+    cornerColor: [41, 73, 124],
+    highlightColor: [91, 163, 255],
+    restingAmbient: 0.55,
+    hoverAmbient: 1.0,
+  },
+};
 
 /**
  * Get the number of orthographic viewports from the URL (?numViewports=1|2|3)
@@ -405,14 +477,7 @@ async function run(numViewports = getNumViewportsFromUrl()) {
   const colorScheme: 'rgy' | 'gray' | 'marker' = 'rgy';
   const keepOrientationUp = true;
   const letterColorScheme: 'mixed' | 'white' | 'black' = 'mixed';
-
-  toolGroup.addTool(OrientationControllerTool.toolName, {
-    colorScheme,
-    keepOrientationUp,
-    letterColorScheme,
-    position: 'top-right',
-  });
-  toolGroup.setToolEnabled(OrientationControllerTool.toolName);
+  const appearancePreset = 'default';
 
   // Tool group for 3D viewport
   const toolGroupVRT = ToolGroupManager.createToolGroup(toolGroupIdVRT);
@@ -443,6 +508,7 @@ async function run(numViewports = getNumViewportsFromUrl()) {
     colorScheme,
     keepOrientationUp,
     letterColorScheme,
+    ...orientationAppearancePresets[appearancePreset],
   });
   // Enable OrientationControllerTool after viewport is added and volume is loaded
   toolGroupVRT.setToolEnabled(OrientationControllerTool.toolName);
@@ -534,6 +600,48 @@ async function run(numViewports = getNumViewportsFromUrl()) {
     },
   });
 
+  const orientationAppearanceValues = ['default', 'themed'];
+  const orientationAppearanceLabels = [
+    'Default bevel/hover',
+    'Themed bevel/hover',
+  ];
+
+  addDropdownToToolbar({
+    labelText: 'Bevel + Hover Theme',
+    options: {
+      values: orientationAppearanceValues,
+      defaultValue: appearancePreset,
+      labels: orientationAppearanceLabels,
+    },
+    container: controlRow,
+    onSelectedValueChange: (selectedValue) => {
+      const toolGroupVRT =
+        cornerstoneTools.ToolGroupManager.getToolGroup(toolGroupIdVRT);
+      const orientationControllerTool = toolGroupVRT.getToolInstance(
+        OrientationControllerTool.toolName
+      );
+
+      if (orientationControllerTool) {
+        const preset = orientationAppearancePresets[selectedValue];
+        if (!preset) {
+          return;
+        }
+
+        orientationControllerTool.configuration.edgeColor = preset.edgeColor;
+        orientationControllerTool.configuration.cornerColor =
+          preset.cornerColor;
+        orientationControllerTool.configuration.highlightColor =
+          preset.highlightColor;
+        orientationControllerTool.configuration.restingAmbient =
+          preset.restingAmbient;
+        orientationControllerTool.configuration.hoverAmbient =
+          preset.hoverAmbient;
+        orientationControllerTool.onSetToolDisabled();
+        orientationControllerTool.onSetToolEnabled();
+      }
+    },
+  });
+
   addSliderToToolbar({
     title: 'Marker size',
     range: [0.01, 0.05],
@@ -558,7 +666,34 @@ async function run(numViewports = getNumViewportsFromUrl()) {
     },
   });
 
-  const viewport = renderingEngine.getViewport(viewportId4) as VolumeViewport3D;
+  addSliderToToolbar({
+    title: 'Handles size',
+    range: [2, 20],
+    defaultValue: 7,
+    step: 1,
+    container: planesRow,
+    onSelectedValueChange: (value) => {
+      const sphereRadius = Number(value);
+      const toolGroupVRT =
+        cornerstoneTools.ToolGroupManager.getToolGroup(toolGroupIdVRT);
+      const croppingTool = toolGroupVRT.getToolInstance(
+        VolumeCroppingTool.toolName
+      );
+
+      if (!croppingTool) {
+        return;
+      }
+
+      croppingTool.setHandleRadius(sphereRadius);
+    },
+    updateLabelOnChange: (value, label) => {
+      label.textContent = `Handles size: ${value}`;
+    },
+  });
+
+  const viewport = renderingEngine.getViewport(
+    viewportId4
+  ) as LegacyVolumeViewport3D;
 
   await setVolumesForViewports(
     renderingEngine,
@@ -608,6 +743,32 @@ async function run(numViewports = getNumViewportsFromUrl()) {
   if (croppingTool && typeof croppingTool.setHandlesVisible === 'function') {
     croppingTool.setHandlesVisible(false);
   }
+  updateRotateHintVisibility();
+
+  // A labelmap that crosses the +X face of the initial crop box, to show the disjoint segmentation
+  await volumeLoader.createAndCacheDerivedLabelmapVolume(volumeId, {
+    volumeId: segmentationId,
+  });
+  fillVolumeLabelmapWithMockData({
+    volumeId: segmentationId,
+    cornerstone,
+    centerOffset: [volume.dimensions[0] * 0.3, 0, 0],
+  });
+  segmentation.addSegmentations([
+    {
+      segmentationId,
+      representation: {
+        type: csToolsEnums.SegmentationRepresentations.Labelmap,
+        data: { volumeId: segmentationId },
+      },
+    },
+  ]);
+  await segmentation.addLabelmapRepresentationToViewportMap(
+    Object.fromEntries(
+      activeViewportIds.map((id) => [id, [{ segmentationId }]])
+    )
+  );
+
   // Clipping off on load; user enables via Toggle Clipping Planes button
   renderingEngine.renderViewports(activeViewportIds);
 }

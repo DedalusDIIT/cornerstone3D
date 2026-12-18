@@ -1,5 +1,9 @@
-import { utilities as csUtils } from '@cornerstonejs/core';
+import { cache, utilities as csUtils } from '@cornerstonejs/core';
 import type { Types } from '@cornerstonejs/core';
+import {
+  getCalibratedLengthUnitsAndScale,
+  getSpatialUltrasoundCalibration,
+} from './getCalibratedUnits';
 import resolveMeasurementSource from './resolveMeasurementSource';
 import type {
   MeasurementImageAssociation,
@@ -13,7 +17,7 @@ const associations = new WeakMap<
 >();
 
 /**
- * Register an application-verified association for one viewport and image.
+ * Register an application-supplied association for one viewport and image.
  * The caller owns cache pins and must release the registration with the
  * returned function. Releasing an older registration cannot remove a newer one.
  */
@@ -72,19 +76,27 @@ export function measurementSourceForTarget(
     return source;
   }
 
-  // US and ECG have dedicated calibration paths in the probe.
-  if (source.modality === 'US' || source.modality === 'ECG') {
+  // ECG has a dedicated calibration path in the probe. US source pixels keep
+  // the displayed image's calibration and units.
+  if (source.modality === 'ECG') {
     const displayed = resolveMeasurementSource(viewport, imageId);
     return (
       displayed && { ...displayed, fallbackReason: 'unsupported-modality' }
     );
   }
   // An unscaled modality LUT is not equivalent to a linear rescale.
+  const hasInvalidUSLinearScaling =
+    source.modality === 'US' &&
+    ((source.slope === undefined) !== (source.intercept === undefined) ||
+      (source.slope !== undefined &&
+        (!Number.isFinite(source.slope) ||
+          !Number.isFinite(source.intercept))));
+  const hasInvalidLinearScaling =
+    source.modality !== 'US' &&
+    (!Number.isFinite(source.slope) || !Number.isFinite(source.intercept));
   if (
-    !source.isPreScaled &&
-    (source.modalityLUT ||
-      !Number.isFinite(source.slope) ||
-      !Number.isFinite(source.intercept))
+    hasInvalidUSLinearScaling ||
+    (!source.isPreScaled && (source.modalityLUT || hasInvalidLinearScaling))
   ) {
     const displayed = resolveMeasurementSource(viewport, imageId);
     return displayed && { ...displayed, fallbackReason: 'unsupported-scaling' };
@@ -97,6 +109,13 @@ export function measurementValue(
   source: MeasurementSource,
   value: number
 ): number {
+  if (
+    source.modality === 'US' &&
+    source.slope === undefined &&
+    source.intercept === undefined
+  ) {
+    return value;
+  }
   return source.isPreScaled ? value : value * source.slope + source.intercept;
 }
 
@@ -112,4 +131,42 @@ export function measurementVoxelManager(source: MeasurementSource): {
       return measurementValue(source, value);
     },
   };
+}
+
+/** Use Part 10 ultrasound regions for ROI area when the displayed image has no calibration. */
+export function measurementROICalibration(
+  source: MeasurementSource | undefined,
+  image: Types.IImageData | Types.CPUIImageData,
+  handles: ReadonlyArray<Types.Point2 | Types.Point3>
+): ReturnType<typeof getCalibratedLengthUnitsAndScale> {
+  const normal = getCalibratedLengthUnitsAndScale(image, handles);
+  const displayedCalibration = image.calibration;
+  if (
+    source?.kind !== 'dicom' ||
+    source.modality !== 'US' ||
+    displayedCalibration?.type ||
+    displayedCalibration?.scale ||
+    displayedCalibration?.rowPixelSpacing ||
+    displayedCalibration?.columnPixelSpacing ||
+    displayedCalibration?.sequenceOfUltrasoundRegions?.length
+  ) {
+    return normal;
+  }
+
+  const regions = cache.getImage(source.imageId)?.calibration
+    ?.sequenceOfUltrasoundRegions;
+  if (!regions?.length) {
+    return normal;
+  }
+
+  const spatial = getSpatialUltrasoundCalibration(regions, handles);
+  return spatial
+    ? {
+        ...normal,
+        unit: 'mm',
+        areaUnit: 'mm²',
+        ...spatial,
+        isSpatialUltrasound: true,
+      }
+    : { ...normal, unit: 'px', areaUnit: 'px²', scale: 1, scaleY: 1 };
 }

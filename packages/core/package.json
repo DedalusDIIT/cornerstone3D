@@ -9,7 +9,7 @@
     "registry": "https://npm.pkg.github.com/"
   },
   "files": [
-    "./dist/"
+    "dist/"
   ],
   "sideEffects": false,
   "exports": {

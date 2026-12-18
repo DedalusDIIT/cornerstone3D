@@ -247,6 +247,104 @@ describe('DICOM measurement source in pixel and ROI tools', () => {
     expect(circle().areaUnit).toBe('px\u00b2');
   });
 
+  it('uses the last matching DICOM ultrasound region in millimeters for ROI measurements', () => {
+    modules.generalSeriesModule.modality = 'US';
+    displayed.hasPixelSpacing = false;
+    source.calibration = {
+      sequenceOfUltrasoundRegions: [0.1, 0.3].map((delta) => ({
+        regionLocationMinX0: 0,
+        regionLocationMaxX1: 4,
+        regionLocationMinY0: 0,
+        regionLocationMaxY1: 4,
+        physicalUnitsXDirection: 3,
+        physicalUnitsYDirection: 3,
+        physicalDeltaX: delta,
+        physicalDeltaY: delta + 0.1,
+      })),
+    };
+    const result = rectangle();
+    expect(result.areaUnit).toBe('mm²');
+    expect(result.area).toBeCloseTo(48);
+    expect(result.mean).toBeCloseTo(-100);
+    expect(circle().areaUnit).toBe('mm²');
+    expect(circle().area).toBeCloseTo(12 * Math.PI);
+    expect(circle().perimeter).toBeCloseTo(22.10349, 4);
+    expect(viewport.getCurrentImageId()).toBe(displayedId);
+  });
+
+  it('uses native ultrasound regions for rectangle and anisotropic circle areas', () => {
+    unregister();
+    displayed.metadata.Modality = 'US';
+    displayed.hasPixelSpacing = false;
+    displayed.calibration = {
+      sequenceOfUltrasoundRegions: [
+        {
+          regionLocationMinX0: 0,
+          regionLocationMaxX1: 4,
+          regionLocationMinY0: 0,
+          regionLocationMaxY1: 4,
+          physicalUnitsXDirection: 3,
+          physicalUnitsYDirection: 3,
+          physicalDeltaX: 0.3,
+          physicalDeltaY: 0.4,
+        },
+      ],
+    };
+    expect(rectangle().areaUnit).toBe('mm²');
+    expect(rectangle().area).toBeCloseTo(48);
+    expect(circle().areaUnit).toBe('mm²');
+    expect(circle().area).toBeCloseTo(12 * Math.PI);
+  });
+
+  it('keeps measurements in pixels when a handle is outside the ultrasound region', () => {
+    unregister();
+    displayed.metadata.Modality = 'US';
+    displayed.hasPixelSpacing = false;
+    displayed.calibration = {
+      sequenceOfUltrasoundRegions: [
+        {
+          regionLocationMinX0: 0,
+          regionLocationMaxX1: 2.5,
+          regionLocationMinY0: 0,
+          regionLocationMaxY1: 4,
+          physicalUnitsXDirection: 3,
+          physicalUnitsYDirection: 3,
+          physicalDeltaX: 0.3,
+          physicalDeltaY: 0.4,
+        },
+      ],
+    };
+    expect(circle().areaUnit).toBe('px²');
+    expect(rectangle().areaUnit).toBe('px²');
+  });
+
+  it('falls back to pixel area outside valid regions and preserves explicit display calibration', () => {
+    modules.generalSeriesModule.modality = 'US';
+    displayed.hasPixelSpacing = false;
+    source.calibration = {
+      sequenceOfUltrasoundRegions: [
+        {
+          regionLocationMinX0: 0,
+          regionLocationMaxX1: 2,
+          regionLocationMinY0: 0,
+          regionLocationMaxY1: 2,
+          physicalUnitsXDirection: 3,
+          physicalUnitsYDirection: 3,
+          physicalDeltaX: 0.1,
+          physicalDeltaY: 0.2,
+        },
+      ],
+    };
+    expect(rectangle()).toMatchObject({ areaUnit: 'px²', area: 4 });
+    source.calibration.sequenceOfUltrasoundRegions[0].regionLocationMaxX1 = 4;
+    source.calibration.sequenceOfUltrasoundRegions[0].regionLocationMaxY1 = 4;
+    source.calibration.sequenceOfUltrasoundRegions[0].physicalDeltaX = 0;
+    expect(rectangle()).toMatchObject({ areaUnit: 'px²', area: 4 });
+    source.calibration.sequenceOfUltrasoundRegions[0].physicalDeltaX = 0.1;
+    displayed.calibration = { type: Enums.CalibrationTypes.USER, scale: 2 };
+    expect(rectangle()).toMatchObject({ areaUnit: 'px² User', area: 1 });
+  });
+
   it('falls back to existing displayed pixels after release or incompatible geometry', () => {
     unregister();
     expect(probe([1, 1, 0]).value).toBe(46);
@@ -258,7 +356,7 @@ describe('DICOM measurement source in pixel and ROI tools', () => {
     expect(rectangle().mean).toBeCloseTo(52);
   });
 
-  it('keeps color, unsupported scaling and specialized modalities on the old path', () => {
+  it('keeps color, unsupported scaling and ECG on the old path', () => {
     source.color = true;
     expect(probe([1, 1, 0]).value).toBe(46);
     source.color = false;
@@ -272,9 +370,8 @@ describe('DICOM measurement source in pixel and ROI tools', () => {
     expect(probe([1, 1, 0]).value).toBe(46);
     source.slope = 2;
     modules.generalSeriesModule.modality = 'US';
-    expect(measurementSourceForTarget(viewport, targetId).kind).toBe(
-      'displayed'
-    );
+    expect(measurementSourceForTarget(viewport, targetId).kind).toBe('dicom');
+    expect(probe([1, 1, 0]).value).toBe(-112);
     modules.generalSeriesModule.modality = 'ECG';
     expect(measurementSourceForTarget(viewport, targetId).kind).toBe(
       'displayed'

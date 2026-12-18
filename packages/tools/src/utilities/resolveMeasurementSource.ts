@@ -21,8 +21,9 @@ export interface MeasurementImageReference {
 }
 
 /**
- * The application must establish that both IDs identify the given instances and
- * that the displayed image is an uncropped, untransformed full-frame rendering.
+ * The application must establish that both IDs identify the given instances.
+ * The fullFrame flag indicates that the caller assumes or has established that
+ * the displayed image is an uncropped, untransformed full-frame rendering.
  * Matching dimensions alone cannot prove that a server did not crop an image.
  */
 export interface MeasurementImageAssociation {
@@ -129,22 +130,30 @@ export default function resolveMeasurementSource(
     return fallback('incomplete-source');
   }
 
+  const modality = metaData.get('generalSeriesModule', dicom.imageId)?.modality;
+  const isUltrasound = modality === 'US';
+
   const plane = metaData.get('imagePlaneModule', dicom.imageId) as
     | Types.ImagePlaneModule
     | undefined;
   const pixel = metaData.get('imagePixelModule', dicom.imageId);
   const series = metaData.get('generalSeriesModule', dicom.imageId);
   const generalImage = metaData.get('generalImageModule', dicom.imageId);
+  const hasCompletePlane = !!(
+    plane &&
+    !plane.usingDefaultValues &&
+    plane.rowCosines &&
+    plane.columnCosines &&
+    plane.imagePositionPatient &&
+    plane.rowPixelSpacing &&
+    plane.columnPixelSpacing
+  );
   if (
-    !plane ||
-    plane.usingDefaultValues ||
-    !plane.rowCosines ||
-    !plane.columnCosines ||
-    !plane.imagePositionPatient ||
-    !plane.rowPixelSpacing ||
-    !plane.columnPixelSpacing ||
+    (!isUltrasound && !hasCompletePlane) ||
     !pixel ||
     !['MONOCHROME1', 'MONOCHROME2'].includes(pixel.photometricInterpretation) ||
+    !image.rows ||
+    !image.columns ||
     (pixel.rows && pixel.rows !== image.rows) ||
     (pixel.columns && pixel.columns !== image.columns) ||
     !series?.modality ||
@@ -158,11 +167,26 @@ export default function resolveMeasurementSource(
     return fallback('incomplete-source');
   }
 
-  const geometry = utilities.getImageDataMetadata(image);
+  const sourceGeometry = utilities.getImageDataMetadata(image);
+  const geometry =
+    isUltrasound && !hasCompletePlane ? displayedData : sourceGeometry;
+  const geometryMatchesDisplay = isUltrasound
+    ? hasCompletePlane
+      ? sameGeometry(sourceGeometry, displayedData)
+      : sameDimensions(geometry, image.columns, image.rows)
+    : sameGeometry(geometry, displayedData);
   if (
     !validGeometry(geometry) ||
-    !sameGeometry(geometry, displayedData) ||
-    (plane.frameOfReferenceUID &&
+    !geometryMatchesDisplay ||
+    (isUltrasound &&
+      !hasCompletePlane &&
+      !partialPlaneMatchesDisplay(
+        plane,
+        displayedData,
+        image.columns,
+        image.rows
+      )) ||
+    (plane?.frameOfReferenceUID &&
       displayedData.metadata?.FrameOfReferenceUID &&
       plane.frameOfReferenceUID !== displayedData.metadata.FrameOfReferenceUID)
   ) {
@@ -196,8 +220,10 @@ export default function resolveMeasurementSource(
     scalarData,
     voxelManager: image.voxelManager,
     metadata: {
-      Modality: geometry.modality,
-      FrameOfReferenceUID: plane.frameOfReferenceUID,
+      Modality: series.modality,
+      FrameOfReferenceUID:
+        plane?.frameOfReferenceUID ??
+        displayedData.metadata?.FrameOfReferenceUID,
     },
     hasPixelSpacing: displayedData.hasPixelSpacing,
     calibration: displayedData.calibration,
@@ -206,6 +232,87 @@ export default function resolveMeasurementSource(
   };
 
   return describeSource('dicom', dicom.imageId, imageData, image);
+}
+
+function sameDimensions(
+  geometry: Pick<ImageData, 'dimensions'>,
+  columns: number,
+  rows: number
+): boolean {
+  return (
+    geometry.dimensions.length === 3 &&
+    geometry.dimensions[0] === columns &&
+    geometry.dimensions[1] === rows &&
+    geometry.dimensions[2] === 1
+  );
+}
+
+function partialPlaneMatchesDisplay(
+  plane: Types.ImagePlaneModule | undefined,
+  displayed: ImageData,
+  columns: number,
+  rows: number
+): boolean {
+  if (!plane) {
+    return true;
+  }
+
+  const matches = (source: ArrayLike<number>, target: ArrayLike<number>) =>
+    source.length === target.length &&
+    Array.from(source).every(
+      (value, index) =>
+        Number.isFinite(value) &&
+        Number.isFinite(target[index]) &&
+        Math.abs(value - target[index]) < 1e-5
+    );
+  const direction = displayed.direction;
+  const rowDirection = Array.from(direction).slice(0, 3);
+  const columnDirection = Array.from(direction).slice(3, 6);
+
+  if (
+    (plane.rows !== undefined && plane.rows !== rows) ||
+    (plane.columns !== undefined && plane.columns !== columns) ||
+    (plane.imagePositionPatient &&
+      !matches(plane.imagePositionPatient, displayed.origin)) ||
+    (plane.rowCosines && !matches(plane.rowCosines, rowDirection)) ||
+    (plane.columnCosines && !matches(plane.columnCosines, columnDirection)) ||
+    (plane.imageOrientationPatient &&
+      !matches(plane.imageOrientationPatient, [
+        ...rowDirection,
+        ...columnDirection,
+      ]))
+  ) {
+    return false;
+  }
+
+  if (
+    plane.rowPixelSpacing !== undefined &&
+    (!Number.isFinite(plane.rowPixelSpacing) ||
+      plane.rowPixelSpacing <= 0 ||
+      Math.abs(plane.rowPixelSpacing - displayed.spacing[1]) >= 1e-5)
+  ) {
+    return false;
+  }
+  if (
+    plane.columnPixelSpacing !== undefined &&
+    (!Number.isFinite(plane.columnPixelSpacing) ||
+      plane.columnPixelSpacing <= 0 ||
+      Math.abs(plane.columnPixelSpacing - displayed.spacing[0]) >= 1e-5)
+  ) {
+    return false;
+  }
+  if (
+    plane.pixelSpacing &&
+    (plane.pixelSpacing.length !== 2 ||
+      !matches(
+        [plane.pixelSpacing[1], plane.pixelSpacing[0]],
+        [displayed.spacing[0], displayed.spacing[1]]
+      ))
+  ) {
+    return false;
+  }
+
+  return true;
 }
 
 function frameMatchesId(imageId: string, frameNumber: number): boolean {

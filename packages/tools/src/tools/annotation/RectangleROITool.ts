@@ -8,7 +8,6 @@ import {
 import type { Types } from '@cornerstonejs/core';
 import { vec3 } from 'gl-matrix';
 
-import { getCalibratedLengthUnitsAndScale } from '../../utilities/getCalibratedUnits';
 import throttle from '../../utilities/throttle';
 import {
   addAnnotation,
@@ -51,6 +50,7 @@ import { getPixelValueUnits } from '../../utilities/getPixelValueUnits';
 import { viewportSupportsImageSlices } from '../../utilities/viewportCapabilities';
 import { isViewportPreScaled } from '../../utilities/viewport/isViewportPreScaled';
 import {
+  measurementROICalibration,
   measurementSourceForTarget,
   measurementVoxelManager,
 } from '../../utilities/measurementSourceForTarget';
@@ -899,8 +899,10 @@ class RectangleROITool extends AnnotationTool {
       if (!isHandleOutsideTarget) {
         // Calculate index bounds to iterate over
 
-        const handles = [pos1Index, pos2Index];
-        const calibrate = getCalibratedLengthUnitsAndScale(image, handles);
+        const calibrate = measurementROICalibration(dicomSource, image, [
+          continuousIndexHandles[0],
+          continuousIndexHandles[3],
+        ]);
 
         const width = RectangleROITool.calculateLengthInIndex(calibrate, [
           continuousIndexHandles[0],
@@ -910,7 +912,15 @@ class RectangleROITool extends AnnotationTool {
           continuousIndexHandles[0],
           continuousIndexHandles[2],
         ]);
-        const area = Math.abs(width * height);
+        const [origin, x, y] = continuousIndexHandles;
+        const area =
+          'isSpatialUltrasound' in calibrate && calibrate.isSpatialUltrasound
+            ? Math.abs(
+                (x[0] - origin[0]) * (y[1] - origin[1]) -
+                  (x[1] - origin[1]) * (y[0] - origin[0])
+              ) /
+              (calibrate.scale * calibrate.scaleY)
+            : Math.abs(width * height);
         const { areaUnit } = calibrate;
 
         const pixelUnitsOptions = {

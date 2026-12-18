@@ -18,7 +18,7 @@ function provider(type: string, imageId: unknown) {
   const modules = entries.get(imageId);
   // An empty module prevents lower-priority providers from guessing missing
   // values (or resolving a measurement ID to shared NATURALIZED metadata).
-  return modules ? modules[type] ?? {} : undefined;
+  return modules ? (modules[type] ?? {}) : undefined;
 }
 
 /** Install byte-derived metadata until this specific load is decached. */
@@ -72,6 +72,7 @@ export default function installMeasurementMetadata(
     'sopCommonModule',
     'voiLutModule',
     'petSeriesModule',
+    'calibrationModule',
     'transferSyntax',
   ]) {
     modules[type] = metadataForDataset(type, imageId, frame);
@@ -80,11 +81,13 @@ export default function installMeasurementMetadata(
     rescaleSlope?: number;
     rescaleIntercept?: number;
   };
-  if (
-    (transform.rescaleSlope === undefined) !==
-    (transform.rescaleIntercept === undefined)
-  ) {
-    throw new Error('Part 10 rescale slope/intercept pair is incomplete');
+  for (const [tag, value] of [
+    ['x00281053', transform.rescaleSlope],
+    ['x00281052', transform.rescaleIntercept],
+  ] as const) {
+    if (frame.string(tag)?.trim() && !Number.isFinite(value)) {
+      throw new Error('Part 10 rescale slope/intercept is invalid');
+    }
   }
 
   const orientation = extractOrientationFromDataset(frame);

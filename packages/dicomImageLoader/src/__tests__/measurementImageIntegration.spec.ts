@@ -11,7 +11,11 @@ import { loadMeasurementImageFromPart10 } from '../imageLoader/wadouri/loadImage
 // Test-only consumer integration: do not introduce a loader -> tools dependency.
 import resolveMeasurementSource from '../../../tools/src/utilities/resolveMeasurementSource';
 import RectangleROITool from '../../../tools/src/tools/annotation/RectangleROITool';
-import { registerMeasurementImageAssociation } from '../../../tools/src/utilities/measurementSourceForTarget';
+import {
+  measurementSourceForTarget,
+  measurementValue,
+  registerMeasurementImageAssociation,
+} from '../../../tools/src/utilities/measurementSourceForTarget';
 
 // WASM imports cannot initialize in Jest. The native decoder, postprocessing,
 // createImage, cache, metadata and measurement resolver below are all real.
@@ -56,6 +60,18 @@ function us(tag: string, value: number): Buffer {
   return element(tag, 'US', bytes);
 }
 
+function fd(tag: string, value: number): Buffer {
+  const bytes = Buffer.alloc(8);
+  bytes.writeDoubleLE(value);
+  return element(tag, 'FD', bytes);
+}
+
+function ul(tag: string, value: number): Buffer {
+  const bytes = Buffer.alloc(4);
+  bytes.writeUInt32LE(value);
+  return element(tag, 'UL', bytes);
+}
+
 function sequence(tag: string, items: Buffer[]): Buffer {
   return element(
     tag,
@@ -73,12 +89,20 @@ function sequence(tag: string, items: Buffer[]): Buffer {
 }
 
 /** Synthetic two-frame signed 12-bit CT. No patient identifiers or tokens. */
-function part10(includeGeometry = true, includeScaling = true): Uint8Array {
+function part10(
+  includeGeometry = true,
+  includeScaling = true,
+  omitRescale?: 'slope' | 'intercept',
+  selectedSlope = '2',
+  ultrasound = false
+): Uint8Array {
   const transform = (slope: string, intercept: string) =>
     sequence('00289145', [
       Buffer.concat([
-        element('00281052', 'DS', intercept),
-        element('00281053', 'DS', slope),
+        ...(omitRescale === 'intercept'
+          ? []
+          : [element('00281052', 'DS', intercept)]),
+        ...(omitRescale === 'slope' ? [] : [element('00281053', 'DS', slope)]),
       ]),
     ]);
   const shared = Buffer.concat([
@@ -96,7 +120,7 @@ function part10(includeGeometry = true, includeScaling = true): Uint8Array {
     ...(includeGeometry
       ? [sequence('00209113', [element('00200032', 'DS', '10\\20\\30')])]
       : []),
-    ...(includeScaling ? [transform('2', '-1024')] : []),
+    ...(includeScaling ? [transform(selectedSlope, '-1024')] : []),
   ]);
   // Frame 2 uses 12-bit signed representations (3996 => -100).
   const pixels = Buffer.alloc(16);
@@ -111,7 +135,7 @@ function part10(includeGeometry = true, includeScaling = true): Uint8Array {
       element('00020010', 'UI', '1.2.840.10008.1.2.1'),
       element('00080016', 'UI', '1.2.840.10008.5.1.4.1.1.2.1'),
       element('00080018', 'UI', identity.sopInstanceUID),
-      element('00080060', 'CS', 'CT'),
+      element('00080060', 'CS', ultrasound ? 'US' : 'CT'),
       element('0020000d', 'UI', identity.studyInstanceUID),
       element('0020000e', 'UI', identity.seriesInstanceUID),
       element('00200052', 'UI', '1.2.4'),
@@ -124,8 +148,31 @@ function part10(includeGeometry = true, includeScaling = true): Uint8Array {
       us('00280101', 12),
       us('00280102', 11),
       us('00280103', 1),
+      ...(ultrasound
+        ? [
+            sequence('00186011', [
+              Buffer.concat([
+                ul('00186018', 0),
+                ul('0018601a', 0),
+                ul('0018601c', 1),
+                ul('0018601e', 1),
+                us('00186024', 3),
+                us('00186026', 3),
+                fd('0018602c', 0.1),
+                fd('0018602e', 0.2),
+              ]),
+            ]),
+          ]
+        : []),
       ...(includeScaling
-        ? [element('00281052', 'DS', '9'), element('00281053', 'DS', '9')]
+        ? [
+            ...(omitRescale === 'intercept'
+              ? []
+              : [element('00281052', 'DS', '9')]),
+            ...(omitRescale === 'slope'
+              ? []
+              : [element('00281053', 'DS', '9')]),
+          ]
         : []),
       sequence('52009229', [shared]),
       sequence('52009230', [
@@ -168,6 +215,24 @@ describe('Part 10 measurement image real decode and resolver integration', () =>
       cache.removeImageLoadObject(measurementId);
     }
     jest.restoreAllMocks();
+  });
+
+  it('installs byte-derived ultrasound-region calibration on the decoded measurement image', async () => {
+    const image = await loadMeasurementImageFromPart10(
+      measurementId,
+      part10(false, false, undefined, '2', true),
+      { sourceImageId: sourceId, ...identity }
+    ).promise;
+    expect(image.calibration.sequenceOfUltrasoundRegions).toMatchObject([
+      {
+        regionLocationMinX0: 0,
+        regionLocationMaxX1: 1,
+        physicalUnitsXDirection: 3,
+        physicalUnitsYDirection: 3,
+        physicalDeltaX: 0.1,
+        physicalDeltaY: 0.2,
+      },
+    ]);
   });
 
   it('uses only byte-derived signed pixels, per-frame scaling and geometry with a distinct ID', async () => {
@@ -443,5 +508,73 @@ describe('Part 10 measurement image real decode and resolver integration', () =>
     expect(image.intercept).toBeUndefined();
     expect(Array.from(image.getPixelData())).toEqual([-100, 10, 20, 200]);
     expect(image.preScale?.scaled).not.toBe(true);
+  });
+
+  it.each([
+    ['intercept', '1', 1, 0, [-100, 10, 20, 200], false],
+    ['intercept', '2', 2, 0, [-200, 20, 40, 400], true],
+    ['slope', '2', 1, -1024, [-1124, -1014, -1004, -824], true],
+  ] as const)(
+    'loads and scales a frame with a missing rescale %s using the legacy default',
+    async (missing, selectedSlope, slope, intercept, pixels, preScaled) => {
+      const image = await loadMeasurementImageFromPart10(
+        measurementId,
+        part10(true, true, missing, selectedSlope),
+        { sourceImageId: sourceId, ...identity }
+      ).promise;
+
+      expect(metaData.get('modalityLutModule', measurementId)).toMatchObject({
+        rescaleSlope: missing === 'slope' ? undefined : slope,
+        rescaleIntercept: missing === 'intercept' ? undefined : intercept,
+      });
+      expect(image).toMatchObject({ slope, intercept });
+      expect(Array.from(image.getPixelData())).toEqual(pixels);
+      expect(image.preScale?.scaled === true).toBe(preScaled);
+
+      const displayed = {
+        ...utilities.getImageDataMetadata(image),
+        metadata: { Modality: 'CT', FrameOfReferenceUID: '1.2.4' },
+      };
+      const viewport = {
+        getCurrentImageId: () => sourceId,
+        getCurrentImageIdIndex: () => 1,
+        getImageIds: () => [sourceId],
+        hasImageURI: () => true,
+        getImageData: () => displayed,
+      };
+      const typedViewport = viewport as unknown as Types.IViewport;
+      const unregister = registerMeasurementImageAssociation(typedViewport, {
+        fullFrame: true,
+        displayed: { imageId: sourceId, identity },
+        dicom: { imageId: measurementId, identity },
+      });
+      try {
+        const source = measurementSourceForTarget(
+          typedViewport,
+          `imageId:${sourceId}`
+        );
+        expect(source).toBeDefined();
+        if (!source) {
+          throw new Error('Measurement source was not resolved');
+        }
+        expect(source.kind).toBe('dicom');
+        expect(measurementValue(source, image.getPixelData()[0])).toBe(
+          pixels[0]
+        );
+        expect(viewport.getCurrentImageId()).toBe(sourceId);
+      } finally {
+        unregister();
+      }
+    }
+  );
+
+  it('rejects a malformed present rescale value instead of treating it as absent', async () => {
+    await expect(
+      loadMeasurementImageFromPart10(
+        measurementId,
+        part10(true, true, 'intercept', 'not-a-number'),
+        { sourceImageId: sourceId, ...identity }
+      ).promise
+    ).rejects.toThrow('Part 10 rescale slope/intercept is invalid');
   });
 });

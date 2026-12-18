@@ -9,7 +9,7 @@
     "registry": "https://npm.pkg.github.com/"
   },
   "files": [
-    "./dist/"
+    "dist/"
   ],
   "directories": {
     "test": "test"
@@ -133,7 +133,7 @@
     "canvas": "3.2.0"
   },
   "peerDependencies": {
-    "@cornerstonejs/core": "5.29.5",
+    "@cornerstonejs/core": ">=5.29.5-ded1 <5.29.6",
     "@kitware/vtk.js": "36.4.1",
     "@types/d3-array": "3.2.1",
     "@types/d3-interpolate": "3.0.4",

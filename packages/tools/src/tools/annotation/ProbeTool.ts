@@ -718,16 +718,23 @@ class ProbeTool extends AnnotationTool {
           value = calibratedResults.values;
           modalityUnit = calibratedResults.units;
         } else if (modality === 'US') {
-          value = voxelManager?.getAtIJKPoint(voxelIJK);
+          const pixelValue = voxelManager?.getAtIJKPoint(voxelIJK);
           const calibratedResults = getCalibratedProbeUnitsAndValue(image, [
             ijk,
           ]);
           const hasEnhancedRegionValues = calibratedResults.values.every(
             (v) => v !== null
           );
-          value = (
-            hasEnhancedRegionValues ? calibratedResults.values : value
-          ) as number;
+          if (hasEnhancedRegionValues) {
+            value = calibratedResults.values;
+          } else if (dicomSource) {
+            if (typeof pixelValue !== 'number') {
+              throw new Error('DICOM measurement source is not scalar');
+            }
+            value = measurementValue(dicomSource, pixelValue);
+          } else {
+            value = pixelValue;
+          }
           modalityUnit = hasEnhancedRegionValues
             ? calibratedResults.units
             : 'raw';

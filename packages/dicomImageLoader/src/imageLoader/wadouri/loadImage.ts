@@ -189,11 +189,14 @@ function loadMeasurementImageFromPart10(
     )) as DICOMLoaderIImage;
 
     image.imageId = measurementImageId;
-    // createImage supplies rendering defaults for an absent transform. Keep the
-    // measurement description honest: absent DICOM attributes remain unknown.
+    // Match the loader's scaling defaults for a partial transform, while
+    // keeping a wholly absent transform unknown to the measurement resolver.
     const modality = metaData.get('modalityLutModule', measurementImageId);
-    image.slope = modality?.rescaleSlope;
-    image.intercept = modality?.rescaleIntercept;
+    const hasRescale =
+      modality?.rescaleSlope !== undefined ||
+      modality?.rescaleIntercept !== undefined;
+    image.slope = hasRescale ? (modality.rescaleSlope ?? 1) : undefined;
+    image.intercept = hasRescale ? (modality.rescaleIntercept ?? 0) : undefined;
     image.data = dataSet;
     image.transferSyntaxUID = transferSyntax;
     image.imageQualityStatus = ImageQualityStatus.FULL_RESOLUTION;

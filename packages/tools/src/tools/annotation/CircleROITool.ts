@@ -9,7 +9,6 @@ import {
 } from '@cornerstonejs/core';
 import type { Types } from '@cornerstonejs/core';
 
-import { getCalibratedLengthUnitsAndScale } from '../../utilities/getCalibratedUnits';
 import throttle from '../../utilities/throttle';
 import {
   addAnnotation,
@@ -52,6 +51,7 @@ import { getPixelValueUnits } from '../../utilities/getPixelValueUnits';
 import { viewportSupportsImageSlices } from '../../utilities/viewportCapabilities';
 import { isViewportPreScaled } from '../../utilities/viewport/isViewportPreScaled';
 import {
+  measurementROICalibration,
   measurementSourceForTarget,
   measurementVoxelManager,
 } from '../../utilities/measurementSourceForTarget';
@@ -984,14 +984,57 @@ class CircleROITool extends AnnotationTool {
       const { dimensions, imageData, metadata, voxelManager } = image;
 
       const handles = points.map((point) => imageData.worldToIndex(point));
-      const calibrate = getCalibratedLengthUnitsAndScale(image, handles);
+      const canvasRadius = getCanvasCircleRadius([canvasCenter, canvasTop]);
+      const centerIndex = imageData.worldToIndex(
+        viewport.canvasToWorld(canvasCenter)
+      );
+      const xIndex = imageData.worldToIndex(
+        viewport.canvasToWorld([
+          canvasCenter[0] + canvasRadius,
+          canvasCenter[1],
+        ])
+      );
+      const yIndex = imageData.worldToIndex(
+        viewport.canvasToWorld([
+          canvasCenter[0],
+          canvasCenter[1] + canvasRadius,
+        ])
+      );
+      const calibrate = measurementROICalibration(
+        dicomSource,
+        image,
+        handles.slice(0, 2)
+      );
       // Representation is either simplified 2 points or 5 points, so we need to slice the handles to get the correct handles
       const radius = CircleROITool.calculateLengthInIndex(
         calibrate,
         handles.slice(0, 2)
       );
-      const area = Math.PI * radius * radius;
-      const perimeter = 2 * Math.PI * radius;
+      let area = Math.PI * radius * radius;
+      let perimeter = 2 * Math.PI * radius;
+      if ('isSpatialUltrasound' in calibrate && calibrate.isSpatialUltrasound) {
+        const a = (xIndex[0] - centerIndex[0]) / calibrate.scale;
+        const b = (yIndex[0] - centerIndex[0]) / calibrate.scale;
+        const c = (xIndex[1] - centerIndex[1]) / calibrate.scaleY;
+        const d = (yIndex[1] - centerIndex[1]) / calibrate.scaleY;
+        const determinant = Math.abs(a * d - b * c);
+        area = Math.PI * determinant;
+        const trace = a * a + b * b + c * c + d * d;
+        const major = Math.sqrt(
+          (trace +
+            Math.sqrt(
+              Math.max(0, trace * trace - 4 * determinant * determinant)
+            )) /
+            2
+        );
+        const minor = major ? determinant / major : 0;
+        // Ramanujan's ellipse-perimeter approximation.
+        const h = major + minor ? ((major - minor) / (major + minor)) ** 2 : 0;
+        perimeter =
+          Math.PI *
+          (major + minor) *
+          (1 + (3 * h) / (10 + Math.sqrt(4 - 3 * h)));
+      }
       const isEmptyArea = radius === 0;
       const { unit, areaUnit } = calibrate;
 

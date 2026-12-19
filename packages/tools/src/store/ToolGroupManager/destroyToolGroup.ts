@@ -17,10 +17,10 @@ function destroyToolGroup(toolGroupId: string): void {
       if (
         instance &&
         typeof instance === 'object' &&
-        'onSetToolDisabled' in instance &&
-        typeof instance.onSetToolDisabled === 'function'
+        'onToolGroupDestroyed' in instance &&
+        typeof instance.onToolGroupDestroyed === 'function'
       ) {
-        instance.onSetToolDisabled();
+        instance.onToolGroupDestroyed();
       }
     }
     state.toolGroups.splice(toolGroupIndex, 1);

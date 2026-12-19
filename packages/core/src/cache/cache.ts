@@ -494,10 +494,7 @@ class Cache {
       throw new Error('_putImageCommon: image.sizeInBytes is not a number');
     }
 
-    const additionalBytes = Math.max(
-      0,
-      image.sizeInBytes - cachedImage.sizeInBytes
-    );
+    const additionalBytes = image.sizeInBytes - cachedImage.sizeInBytes;
     const throwCacheSizeExceeded = () => {
       const eventDetails: EventTypes.CacheSizeExceededEventDetail = {
         imageId,

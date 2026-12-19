@@ -3,6 +3,8 @@ export interface CornerstoneImageUrl {
   url: string;
   frame: number;
   pixelDataFrame: number;
+  /** 0-based selector in the preserved DICOMweb frame-resource URL. */
+  frameResourcePixelDataFrame?: number;
 }
 
 // build a url by parsing out the url scheme and frame index from the imageId
@@ -34,6 +36,8 @@ function parseImageId(imageId: string): CornerstoneImageUrl {
     { pattern: 'frameNumber=', offset: 'frameNumber='.length },
   ];
 
+  const resourceMatch =
+    scheme === 'dicomweb' ? url.match(/\/frames\/(\d+)(?=[?#]|$)/i) : null;
   let frame: number | undefined;
   framePatterns.some(({ pattern, offset }) => {
     const frameIndex = url.indexOf(pattern);
@@ -59,7 +63,15 @@ function parseImageId(imageId: string): CornerstoneImageUrl {
    */
   const pixelDataFrame = frame !== undefined ? frame - 1 : undefined;
 
-  return { scheme, url, frame, pixelDataFrame };
+  return {
+    scheme,
+    url,
+    frame,
+    pixelDataFrame,
+    ...(resourceMatch
+      ? { frameResourcePixelDataFrame: Number(resourceMatch[1]) - 1 }
+      : {}),
+  };
 }
 
 export default parseImageId;

@@ -137,6 +137,33 @@ describe('measurement source resolution', () => {
     ).toBe('identity-mismatch');
   });
 
+  it.each([
+    '?frame=2#view?frame=3',
+    '?frame=2&view=other?frame=3',
+    '?frame=2&view=/frames/3',
+    '?frameNumber=2&simpleFrameList=2#frames/3',
+  ])('ignores non-selector query values and fragments %s', (suffix) => {
+    const qualifiedId = `measurement:opaque${suffix}`;
+    cache.putImageSync(qualifiedId, { ...source, imageId: qualifiedId });
+    cache.pinImage(qualifiedId, 'measurement');
+    association.dicom.imageId = qualifiedId;
+    try {
+      expect(
+        resolveMeasurementSource(viewport, displayedId, association).kind
+      ).toBe('dicom');
+    } finally {
+      cache.removeImageLoadObject(qualifiedId, { force: true });
+    }
+  });
+
+  it('rejects conflicting genuine frame selectors even when one matches', () => {
+    association.dicom.imageId = 'measurement:opaque?frame=2&frameNumber=3';
+    expect(
+      resolveMeasurementSource(viewport, displayedId, association)
+        .fallbackReason
+    ).toBe('identity-mismatch');
+  });
+
   it('uses validated display geometry without constructing an absent ultrasound plane', () => {
     modules.generalSeriesModule.modality = 'US';
     displayedData.metadata.Modality = 'US';

@@ -120,8 +120,12 @@ guarantee the identity of an aliased package.
 
 Measurement statistics are isolated by viewport and measurement-source revision.
 Cache admission, removal and first/last pin transitions refresh associated targets,
-including associations registered before loading completes.
+including associations registered before loading completes. Associations are indexed
+by displayed and DICOM image ID; cache events also invalidate measured offscreen
+frames without redrawing a different current frame.
 Complete imported SR statistics remain usable until the viewport's source changes.
+Imports are stamped at the current revision, even if loading or registration
+occurred before import.
 The legacy `annotation.data.cachedStats` shape is preserved, but represents the last
 calculated viewport. A viewport-specific export must select its data explicitly:
 
@@ -143,19 +147,34 @@ release and cache changes invalidate stale entries; the selector omits missing,
 stale or incomplete statistics rather than returning another viewport's values.
 Probe exports require finite values, and circle/rectangle exports require finite
 area, mean, standard deviation and maximum statistics.
+Display-only intensity statistics are marked `isQuantitative: false` and omitted
+from quantitative exports. Screen rendering uses
+`getViewportMeasurementRenderStatsData` instead: it preserves available ROI geometry
+and approximate display readouts without treating them as quantitative DICOM values.
 
-Pixel Value never infers quantitative HU from a grayscale rendered image alone.
-It requires a validated DICOM measurement source or decoded, quantitatively scaled
-DICOM display pixels. Declared CT Rescale Type units take precedence over the HU
-default; an explicitly unspecified type has no unit label.
+Pixel Value, Probe and circle/rectangle ROI tools never infer quantitative HU from
+a grayscale rendered image alone. They require a validated DICOM measurement source
+or decoded, quantitatively scaled DICOM display pixels whose buffer is the one
+actually sampled. MR frames with no linear transform use raw DICOM values; partial
+or malformed transforms and modality LUTs remain unsupported. Declared CT Rescale
+Type units take precedence over the HU default; an explicitly unspecified type has
+no unit label.
 Active Pixel Value tools detach on group destruction and automatically reattach
-when an enabled viewport remains in their tool group.
+when an enabled viewport remains in their tool group. Group destruction uses
+instance-specific cleanup, not unrelated tools' disable hooks.
 
 Public color converters at the package root and `imageLoader` entry point keep
 their promise-returning API. Internal conversion helpers are synchronous, and
 decode/conversion errors reject the image load rather than leaving it pending.
 Retained cache images keep their cleanup owner independently of progressive
-load objects until replacement or removal.
+load objects until replacement or removal. Shrinking replacements count the bytes
+they release, including after the cache limit is reduced.
+
+Part 10 measurement loading validates the entire rescale Decimal String rather
+than accepting a numeric prefix. Decaching a pending measurement load permits an
+immediate retry without letting stale work remove the retry's metadata. DICOMweb
+frame-resource URLs remain intact while whole-instance extraction retains their
+selected frame.
 
 Two scripts are provided for linking a local CS3D build into an OHIF checkout
 so you can iterate without publishing:

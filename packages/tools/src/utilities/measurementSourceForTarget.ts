@@ -25,6 +25,8 @@ const associations = new WeakMap<
 >();
 const registeredViewports = new Set<Types.IViewport>();
 const sourceRevisions = new WeakMap<object, Map<string, number>>();
+const imageRevisions = new Map<string, number>();
+const associationTargets = new Map<string, Map<Types.IViewport, Set<string>>>();
 type CachedViewportStats = {
   revision: number;
   stats: unknown;
@@ -45,8 +47,49 @@ function getTargetImageId(targetId: string): string {
 }
 
 function getSourceRevision(viewport: object, targetId: string): number {
+  if (!targetId.startsWith('imageId:')) {
+    return 0;
+  }
   const imageId = getTargetImageId(targetId);
-  return sourceRevisions.get(viewport)?.get(imageId) ?? 0;
+  if (!imageRevisions.has(imageId)) {
+    imageRevisions.set(imageId, 0);
+  }
+  return (
+    (imageRevisions.get(imageId) ?? 0) +
+    (sourceRevisions.get(viewport)?.get(imageId) ?? 0)
+  );
+}
+
+function indexAssociation(
+  viewport: Types.IViewport,
+  association: MeasurementImageAssociation,
+  add: boolean
+): void {
+  const displayedId = association.displayed.imageId;
+  for (const imageId of new Set([displayedId, association.dicom.imageId])) {
+    let byViewport = associationTargets.get(imageId);
+    if (add) {
+      if (!byViewport) {
+        byViewport = new Map();
+        associationTargets.set(imageId, byViewport);
+      }
+      let targets = byViewport.get(viewport);
+      if (!targets) {
+        targets = new Set();
+        byViewport.set(viewport, targets);
+      }
+      targets.add(displayedId);
+    } else if (byViewport) {
+      const targets = byViewport.get(viewport);
+      targets?.delete(displayedId);
+      if (!targets?.size) {
+        byViewport.delete(viewport);
+      }
+      if (!byViewport.size) {
+        associationTargets.delete(imageId);
+      }
+    }
+  }
 }
 
 function bumpSourceRevision(viewport: Types.IViewport, imageId: string): void {
@@ -88,6 +131,22 @@ function invalidateImageTargets(imageId: string | undefined): void {
   if (!imageId) {
     return;
   }
+  if (imageRevisions.has(imageId)) {
+    imageRevisions.set(imageId, imageRevisions.get(imageId) + 1);
+  }
+  const redraw = new Set<Types.IViewport>();
+  for (const [viewport, displayedIds] of associationTargets.get(imageId) ??
+    []) {
+    for (const displayedId of displayedIds) {
+      bumpSourceRevision(viewport, displayedId);
+      if (
+        viewportSupportsImageSlices(viewport) &&
+        viewport.getCurrentImageId() === displayedId
+      ) {
+        redraw.add(viewport);
+      }
+    }
+  }
   const viewports = new Set(registeredViewports);
   for (const renderingEngine of getRenderingEngines() ?? []) {
     for (const viewport of renderingEngine.getViewports?.() ?? []) {
@@ -98,27 +157,11 @@ function invalidateImageTargets(imageId: string | undefined): void {
     if (!viewportSupportsImageSlices(viewport)) {
       continue;
     }
-    const displayedImageId = viewport.getCurrentImageId();
-    const affectedImageIds = new Set<string>();
-    const viewportAssociations = associations.get(viewport);
-    if (viewportAssociations) {
-      for (const [associatedDisplayedId, association] of viewportAssociations) {
-        if (
-          associatedDisplayedId === imageId ||
-          association.dicom.imageId === imageId
-        ) {
-          affectedImageIds.add(associatedDisplayedId);
-        }
-      }
-    }
-    if (displayedImageId === imageId) {
-      affectedImageIds.add(displayedImageId);
-    }
-    for (const affectedImageId of affectedImageIds) {
-      bumpSourceRevision(viewport, affectedImageId);
-      renderIfCurrent(viewport, affectedImageId);
+    if (viewport.getCurrentImageId() === imageId) {
+      redraw.add(viewport);
     }
   }
+  redraw.forEach(renderViewport);
 }
 
 eventTarget.addEventListener(
@@ -176,7 +219,12 @@ export function registerMeasurementImageAssociation(
     },
     fullFrame: association.fullFrame,
   };
+  const previous = byImage.get(registered.displayed.imageId);
+  if (previous) {
+    indexAssociation(viewport, previous, false);
+  }
   byImage.set(registered.displayed.imageId, registered);
+  indexAssociation(viewport, registered, true);
   registeredViewports.add(viewport);
   bumpSourceRevision(viewport, registered.displayed.imageId);
   renderIfCurrent(viewport, registered.displayed.imageId);
@@ -184,6 +232,7 @@ export function registerMeasurementImageAssociation(
   return () => {
     if (byImage.get(registered.displayed.imageId) === registered) {
       byImage.delete(registered.displayed.imageId);
+      indexAssociation(viewport, registered, false);
       bumpSourceRevision(viewport, registered.displayed.imageId);
       if (!byImage.size) {
         associations.delete(viewport);
@@ -199,7 +248,10 @@ export function registerMeasurementImageAssociation(
  * in-memory sidecar prevents one viewport/source from reusing another's data.
  */
 export function getViewportMeasurementStats(
-  annotation: { data?: { cachedStats?: Record<string, unknown> } },
+  annotation: {
+    data?: { cachedStats?: Record<string, unknown> };
+    metadata?: { toolName?: string };
+  },
   viewport: Types.IViewport,
   targetId: string
 ): unknown {
@@ -212,7 +264,9 @@ export function getViewportMeasurementStats(
   const publicStats = annotation.data?.cachedStats?.[targetId];
   const owner = publicStatsOwners.get(annotation)?.get(targetId);
   const canAdoptUnownedStats =
-    !targetId.startsWith('imageId:') || revision === 0;
+    !targetId.startsWith('imageId:') ||
+    (isRecognizedMeasurementStats(publicStats, annotation.metadata?.toolName) &&
+      isCompleteMeasurementStats(publicStats, annotation.metadata?.toolName));
   if (
     publicStats !== undefined &&
     ((owner && owner.viewport === viewport && owner.revision === revision) ||
@@ -254,12 +308,15 @@ export function setViewportMeasurementStats(
 
 export function invalidateViewportMeasurementStats(annotation: object): void {
   viewportStats.delete(annotation);
-  publicStatsOwners.delete(annotation);
+  // Calculated public stats must not be mistaken for a fresh imported SR.
+  for (const owner of publicStatsOwners.get(annotation)?.values() ?? []) {
+    owner.revision = -1;
+  }
 }
 
 /**
- * Selects only the requested viewport's current statistics for rendering or
- * export. Missing entries must be calculated before exporting.
+ * Selects complete quantitative statistics for export. Display-only intensities
+ * and incomplete measurements must be calculated from DICOM before exporting.
  */
 export function getViewportMeasurementStatsData<
   TData extends { cachedStats?: Record<string, unknown> },
@@ -274,50 +331,135 @@ export function getViewportMeasurementStatsData<
     if (isCompleteMeasurementStats(stats, annotation.metadata?.toolName)) {
       cachedStats[targetId] = stats;
     }
+  }
+  return { ...annotation.data, cachedStats } as TData;
+}
 
-    function isCompleteMeasurementStats(
-      stats: unknown,
-      toolName?: string
-    ): boolean {
-      if (!stats || typeof stats !== 'object' || !Object.keys(stats).length) {
-        return false;
-      }
-      const isFiniteValue = (value: unknown) =>
-        typeof value === 'number' && Number.isFinite(value);
-      if (toolName === 'Probe' || 'index' in stats) {
-        if (
-          !('value' in stats) ||
-          !('index' in stats) ||
-          !Array.isArray(stats.index) ||
-          stats.index.length !== 3 ||
-          !stats.index.every(isFiniteValue)
-        ) {
-          return false;
-        }
-        return Array.isArray(stats.value)
-          ? stats.value.length > 0 && stats.value.every(isFiniteValue)
-          : isFiniteValue(stats.value);
-      }
-      if (
-        toolName === 'RectangleROI' ||
-        toolName === 'CircleROI' ||
-        'area' in stats
-      ) {
-        return (
-          'area' in stats &&
-          isFiniteValue(stats.area) &&
-          'mean' in stats &&
-          isFiniteValue(stats.mean) &&
-          'stdDev' in stats &&
-          isFiniteValue(stats.stdDev) &&
-          'max' in stats &&
-          isFiniteValue(stats.max)
-        );
-      }
-      return true;
+/** Rendering keeps available geometry and display-only readouts. */
+export function getViewportMeasurementRenderStatsData<
+  TData extends { cachedStats?: Record<string, unknown> },
+>(
+  annotation: { data: TData; metadata?: { toolName?: string } },
+  viewport: Types.IViewport,
+  targetIds: string[]
+): TData {
+  const cachedStats: Record<string, unknown> = {};
+  for (const targetId of targetIds) {
+    const stats = getViewportMeasurementStats(annotation, viewport, targetId);
+    if (stats !== undefined) {
+      cachedStats[targetId] = stats;
     }
   }
   return { ...annotation.data, cachedStats } as TData;
+}
+
+function isRecognizedMeasurementStats(
+  stats: unknown,
+  toolName?: string
+): boolean {
+  return (
+    !!stats &&
+    typeof stats === 'object' &&
+    (['Probe', 'RectangleROI', 'CircleROI'].includes(toolName) ||
+      'index' in stats ||
+      'area' in stats)
+  );
+}
+
+function isCompleteMeasurementStats(
+  stats: unknown,
+  toolName?: string
+): boolean {
+  if (
+    !stats ||
+    typeof stats !== 'object' ||
+    !Object.keys(stats).length ||
+    ('isQuantitative' in stats && stats.isQuantitative === false)
+  ) {
+    return false;
+  }
+  const isFiniteValue = (value: unknown) =>
+    typeof value === 'number' && Number.isFinite(value);
+  if (toolName === 'Probe' || 'index' in stats) {
+    if (
+      !('value' in stats) ||
+      !('index' in stats) ||
+      !Array.isArray(stats.index) ||
+      stats.index.length !== 3 ||
+      !stats.index.every(isFiniteValue)
+    ) {
+      return false;
+    }
+    return Array.isArray(stats.value)
+      ? stats.value.length > 0 && stats.value.every(isFiniteValue)
+      : isFiniteValue(stats.value);
+  }
+  if (
+    toolName === 'RectangleROI' ||
+    toolName === 'CircleROI' ||
+    'area' in stats
+  ) {
+    return (
+      'area' in stats &&
+      isFiniteValue(stats.area) &&
+      'mean' in stats &&
+      isFiniteValue(stats.mean) &&
+      'stdDev' in stats &&
+      isFiniteValue(stats.stdDev) &&
+      'max' in stats &&
+      isFiniteValue(stats.max)
+    );
+  }
+  return true;
+}
+
+/** Volumes keep their existing quantitative sampling path. */
+export function isQuantitativeMeasurementSource(
+  source: MeasurementSource | undefined
+): boolean {
+  if (!source) {
+    return true;
+  }
+  if (
+    source.modalityLUT ||
+    metaData.get('modalityLutModule', source.imageId)?.modalityLUTSequence
+      ?.length
+  ) {
+    return false;
+  }
+  if (source.kind === 'dicom') {
+    return (
+      source.isPreScaled ||
+      (Number.isFinite(source.slope) && Number.isFinite(source.intercept)) ||
+      hasImplicitIdentityTransform(source)
+    );
+  }
+  const image = cache.getImage(source.imageId);
+  const frame = image?.imageFrame;
+  if (
+    !image ||
+    image.color ||
+    image.numberOfComponents !== 1 ||
+    !frame?.pixelData ||
+    frame.samplesPerPixel !== 1 ||
+    !['MONOCHROME1', 'MONOCHROME2'].includes(frame.photometricInterpretation) ||
+    frame.pixelData !== source.imageData.voxelManager?.getScalarData()
+  ) {
+    return false;
+  }
+  return (
+    source.isPreScaled ||
+    (source.slope === 1 && source.intercept === 0) ||
+    hasImplicitIdentityTransform(source)
+  );
+}
+
+function hasImplicitIdentityTransform(source: MeasurementSource): boolean {
+  return (
+    (source.modality === 'US' || source.modality === 'MR') &&
+    source.slope === undefined &&
+    source.intercept === undefined
+  );
 }
 
 /** Resolve only the current stack image, never another image or a volume. */
@@ -330,7 +472,7 @@ export function measurementSourceForTarget(
   }
   const imageId = targetId.slice('imageId:'.length);
   const association = associations.get(viewport)?.get(imageId);
-  if (!association || !viewportSupportsImageSlices(viewport)) {
+  if (!viewportSupportsImageSlices(viewport)) {
     return;
   }
   const contentMode = csUtils.getViewportContentMode(viewport);
@@ -357,17 +499,15 @@ export function measurementSourceForTarget(
       metaData.get('modalityLutModule', source.imageId)?.modalityLUTSequence
         ?.length
   );
-  const hasInvalidUSLinearScaling =
-    source.modality === 'US' &&
-    ((source.slope === undefined) !== (source.intercept === undefined) ||
-      (source.slope !== undefined &&
-        (!Number.isFinite(source.slope) ||
-          !Number.isFinite(source.intercept))));
+  const hasInvalidOptionalLinearScaling =
+    (source.modality === 'US' || source.modality === 'MR') &&
+    !hasImplicitIdentityTransform(source) &&
+    (!Number.isFinite(source.slope) || !Number.isFinite(source.intercept));
   const hasInvalidLinearScaling =
-    source.modality !== 'US' &&
+    !hasImplicitIdentityTransform(source) &&
     (!Number.isFinite(source.slope) || !Number.isFinite(source.intercept));
   if (
-    hasInvalidUSLinearScaling ||
+    hasInvalidOptionalLinearScaling ||
     hasModalityLUT ||
     (!source.isPreScaled && hasInvalidLinearScaling)
   ) {
@@ -382,11 +522,7 @@ export function measurementValue(
   source: MeasurementSource,
   value: number
 ): number {
-  if (
-    source.modality === 'US' &&
-    source.slope === undefined &&
-    source.intercept === undefined
-  ) {
+  if (hasImplicitIdentityTransform(source)) {
     return value;
   }
   return source.isPreScaled ? value : value * source.slope + source.intercept;

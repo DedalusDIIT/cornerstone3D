@@ -3,6 +3,7 @@ import { utilities } from '@cornerstonejs/core';
 import ProbeTool from './ProbeTool';
 import CircleROITool from './CircleROITool';
 import RectangleROITool from './RectangleROITool';
+import * as measurementSources from '../../utilities/measurementSourceForTarget';
 
 const imageId = 'test:current';
 const target = `imageId:${imageId}`;
@@ -81,6 +82,40 @@ function run(tool, ann, viewport) {
 }
 
 describe('measurement geometry and current stack target', () => {
+  it.each([ProbeTool, CircleROITool, RectangleROITool])(
+    'marks displayed fallback nonquantitative and retained DICOM quantitative in %p',
+    (Tool) => {
+      const { viewport, image } = fixture('CT', {});
+      const tool = new Tool();
+      const points =
+        tool instanceof ProbeTool
+          ? [[40, 20, 0]]
+          : tool instanceof CircleROITool
+            ? [[40, 20, 0], [44, 20, 0]]
+            : [[36, 18, 0], [44, 18, 0], [36, 22, 0], [44, 22, 0]];
+      const base = {
+        imageId, imageData: image, modality: 'CT',
+        isPreScaled: false, isSuvScaled: false,
+        slope: 2, intercept: -100, rescaledUnits: 'HU',
+      };
+      const source = jest.spyOn(measurementSources, 'measurementSourceForTarget');
+      try {
+        source.mockReturnValue({ ...base, kind: 'displayed' } as any);
+        const displayed = run(tool, annotation(points), viewport);
+        expect(displayed.isQuantitative).toBe(false);
+        expect(displayed.modalityUnit).toBeUndefined();
+        expect(tool instanceof ProbeTool ? displayed.value : displayed.mean).toBe(7);
+
+        source.mockReturnValue({ ...base, kind: 'dicom' } as any);
+        const dicom = run(tool, annotation(points), viewport);
+        expect(dicom.isQuantitative).toBe(true);
+        expect(dicom.modalityUnit).toBe('HU');
+        expect(tool instanceof ProbeTool ? dicom.value : dicom.mean).toBe(-86);
+      } finally {
+        source.mockRestore();
+      }
+    }
+  );
   it.each([ProbeTool, CircleROITool, RectangleROITool])(
     'uses the requesting viewport for current target in %p without an association',
     (Tool) => {
@@ -170,6 +205,7 @@ describe('measurement geometry and current stack target', () => {
     const { viewport } = fixture('US', {
       sequenceOfUltrasoundRegions: [{ ...region, regionLocationMaxX1: 1 }],
     });
+
     const stats = run(
       new RectangleROITool(),
       annotation([
@@ -184,7 +220,23 @@ describe('measurement geometry and current stack target', () => {
     expect(stats.area).toBeCloseTo(16);
   });
 
-  it('preserves the 3D rectangle pixel length product', () => {
+  it('retains calibrated physical rectangle area', () => {
+    const { viewport } = fixture();
+    const stats = run(
+      new RectangleROITool(),
+      annotation([
+        [40, 20, 0],
+        [44, 24, 0],
+        [36, 24, 0],
+        [40, 28, 0],
+      ]),
+      viewport
+    );
+    expect(stats.areaUnit).toBe('mm²');
+    expect(stats.area).toBeCloseTo(32);
+  });
+
+  it('uses the index determinant for pixel area even on a deeper image', () => {
     const { viewport } = fixture(
       'US',
       {
@@ -202,8 +254,55 @@ describe('measurement geometry and current stack target', () => {
       ]),
       viewport
     );
-    expect(stats.area).toBeCloseTo(20);
+    expect(stats.area).toBeCloseTo(16);
   });
+
+  it('uses the pixel determinant when uncalibrated spacing scales are not one', () => {
+    const { viewport } = fixture('US', {});
+    const stats = run(
+      new RectangleROITool(),
+      annotation([
+        [40, 20, 0],
+        [44, 24, 0],
+        [36, 24, 0],
+        [40, 28, 0],
+      ]),
+      viewport
+    );
+    expect(stats.areaUnit).toBe('px²');
+    expect(stats.area).toBeCloseTo(16);
+  });
+
+  it('never obtains an offscreen stack target from another viewport', () => {
+    const { viewport, image } = fixture('CT', {});
+    const tool = new ProbeTool();
+    const lookup = jest.fn(() => image);
+    tool['getTargetImageData'] = lookup;
+    const ann = annotation([[40, 20, 0]]);
+    ann.data.cachedStats['imageId:test:offscreen'] = { value: 99 };
+    run(tool, ann, viewport);
+    expect(lookup).not.toHaveBeenCalled();
+    expect(ann.data.cachedStats['imageId:test:offscreen']).toBeUndefined();
+    expect(ann.data.cachedStats[target].value).toBe(7);
+  });
+
+  it.each([CircleROITool, RectangleROITool])(
+    'does not sample an offscreen stack target in %p',
+    (Tool) => {
+      const { viewport, image } = fixture('CT', {});
+      const tool = new Tool();
+      const lookup = jest.fn(() => image);
+      tool['getTargetImageData'] = lookup;
+      const points = tool instanceof CircleROITool
+        ? [[40, 20, 0], [44, 20, 0]]
+        : [[36, 18, 0], [44, 18, 0], [36, 22, 0], [44, 22, 0]];
+      const ann = annotation(points);
+      ann.data.cachedStats['imageId:test:offscreen'] = { mean: 99 };
+      run(tool, ann, viewport);
+      expect(lookup).not.toHaveBeenCalled();
+      expect(ann.data.cachedStats['imageId:test:offscreen']).toBeUndefined();
+    }
+  );
 
   it.each([
     [

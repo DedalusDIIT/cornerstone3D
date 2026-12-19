@@ -51,10 +51,11 @@ import { viewportSupportsImageSlices } from '../../utilities/viewportCapabilitie
 import { isViewportPreScaled } from '../../utilities/viewport/isViewportPreScaled';
 import {
   getViewportMeasurementStats,
-  getViewportMeasurementStatsData,
+  getViewportMeasurementRenderStatsData,
   invalidateViewportMeasurementStats,
   measurementROICalibration,
   measurementSourceForTarget,
+  isQuantitativeMeasurementSource,
   measurementVoxelManager,
   setViewportMeasurementStats,
 } from '../../utilities/measurementSourceForTarget';
@@ -793,7 +794,7 @@ class RectangleROITool extends AnnotationTool {
 
       renderStatus = true;
 
-      const viewportData = getViewportMeasurementStatsData(
+      const viewportData = getViewportMeasurementRenderStatsData(
         annotation,
         viewport,
         targetIds
@@ -907,6 +908,18 @@ class RectangleROITool extends AnnotationTool {
         viewportSupportsImageSlices(viewport) &&
         (!contentMode || contentMode === 'stack') &&
         viewport.getCurrentImageId() === targetId.slice('imageId:'.length);
+      if (
+        targetId.startsWith('imageId:') &&
+        viewportSupportsImageSlices(viewport) &&
+        (!contentMode || contentMode === 'stack') &&
+        !isCurrentStackTarget
+      ) {
+        delete cachedStats[targetId];
+        continue;
+      }
+      const isQuantitative =
+        (!isCurrentStackTarget || !!source) &&
+        isQuantitativeMeasurementSource(source);
       const image =
         dicomSource?.imageData ??
         (isCurrentStackTarget
@@ -961,15 +974,14 @@ class RectangleROITool extends AnnotationTool {
         const [origin, x, y] = continuousIndexHandles;
         // Anisotropic world spacing makes rotated pixel-space edges oblique.
         // Their length product is not the parallelogram's area.
-        const useIndexArea =
-          ('isSpatialUltrasound' in calibrate &&
-            calibrate.isSpatialUltrasound) ||
-          ((metadata.Modality === 'US' || dicomSource?.modality === 'US') &&
-            dimensions[2] === 1 &&
-            calibrate.areaUnit === 'px²' &&
-            calibrate.scale === 1 &&
-            calibrate.scaleY === 1);
-        const area = useIndexArea
+        const usePixelArea = calibrate.areaUnit === 'px²';
+        const useSpatialUltrasound =
+          'isSpatialUltrasound' in calibrate && calibrate.isSpatialUltrasound;
+        const indexX = vec3.subtract(vec3.create(), x, origin);
+        const indexY = vec3.subtract(vec3.create(), y, origin);
+        const area = usePixelArea
+          ? vec3.length(vec3.cross(vec3.create(), indexX, indexY))
+          : useSpatialUltrasound
           ? Math.abs(
               (x[0] - origin[0]) * (y[1] - origin[1]) -
                 (x[1] - origin[1]) * (y[0] - origin[0])
@@ -988,7 +1000,9 @@ class RectangleROITool extends AnnotationTool {
           ),
         };
 
-        const modalityUnit = dicomSource
+        const modalityUnit = !isQuantitative
+          ? undefined
+          : dicomSource
           ? dicomSource.rescaledUnits
           : getPixelValueUnits(
               metadata.Modality,
@@ -1054,6 +1068,7 @@ class RectangleROITool extends AnnotationTool {
 
         cachedStats[targetId] = {
           Modality: metadata.Modality,
+          isQuantitative,
           area,
           mean: stats.mean?.value,
           stdDev: stats.stdDev?.value,
@@ -1067,6 +1082,7 @@ class RectangleROITool extends AnnotationTool {
       } else {
         cachedStats[targetId] = {
           Modality: metadata.Modality,
+          isQuantitative,
         };
       }
     }

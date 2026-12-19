@@ -17,8 +17,11 @@ import {
   getCalibratedProbeUnitsAndValue,
 } from './getCalibratedUnits';
 import {
+  getViewportMeasurementRenderStatsData,
   getViewportMeasurementStats,
   getViewportMeasurementStatsData,
+  invalidateViewportMeasurementStats,
+  isQuantitativeMeasurementSource,
   measurementSourceForTarget,
   measurementROICalibration,
   measurementValue,
@@ -136,12 +139,19 @@ function createFixture(
   const displayedVtk = vtkImageData.newInstance();
   displayedVtk.setDimensions(displayColumns, 2, 1);
   displayedVtk.setDirection(new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1]));
-  displayedVtk.setSpacing(1, 1, 1);
+  const spacing: Types.Point3 = [
+    1,
+    1,
+    options.modality && options.modality !== 'US'
+      ? utilities.getImageDataMetadata(image).spacing[2]
+      : 1,
+  ];
+  displayedVtk.setSpacing(spacing);
   displayedVtk.setOrigin(0, 0, 0);
   const displayed = {
     dimensions: [displayColumns, 2, 1],
     direction: [1, 0, 0, 0, 1, 0, 0, 0, 1],
-    spacing: [1, 1, 1],
+    spacing,
     origin: [0, 0, 0],
     imageData: displayedVtk,
     scalarData: Uint8Array.from({ length: displayColumns * 2 }, (_, i) => i),
@@ -218,6 +228,252 @@ function probeAt(
 }
 
 describe('measurementSourceForTarget ultrasound full-frame source', () => {
+  it('keeps geometry-only rendering stats while excluding them from quantitative export', () => {
+    const fixture = createFixture();
+    const viewport = fixture.viewport as unknown as Types.IViewport;
+    const stats = { area: 12, radius: 2, areaUnit: 'mm²' };
+    const annotation = {
+      data: { cachedStats: {} },
+      metadata: { toolName: 'CircleROI' },
+    };
+    try {
+      setViewportMeasurementStats(annotation, viewport, targetId, stats);
+      expect(
+        getViewportMeasurementRenderStatsData(annotation, viewport, [targetId])
+          .cachedStats[targetId]
+      ).toBe(stats);
+      expect(
+        getViewportMeasurementStatsData(annotation, viewport, [targetId])
+          .cachedStats[targetId]
+      ).toBeUndefined();
+    } finally {
+      fixture.cleanup();
+    }
+  });
+
+  it('renders finite JPEG fallback values without admitting them to quantitative exports', () => {
+    const fixture = createFixture();
+    const viewport = fixture.viewport as unknown as Types.IViewport;
+    const stats = { index: [0, 0, 0], value: 12, isQuantitative: false };
+    const annotation = {
+      data: { cachedStats: {} },
+      metadata: { toolName: 'Probe' },
+    };
+    try {
+      setViewportMeasurementStats(annotation, viewport, targetId, stats);
+      expect(
+        getViewportMeasurementRenderStatsData(annotation, viewport, [targetId])
+          .cachedStats[targetId]
+      ).toBe(stats);
+      expect(
+        getViewportMeasurementStatsData(annotation, viewport, [targetId])
+          .cachedStats[targetId]
+      ).toBeUndefined();
+    } finally {
+      fixture.cleanup();
+    }
+  });
+
+  it('does not adopt calculated public stats again after an annotation edit', () => {
+    const fixture = createFixture();
+    const viewport = fixture.viewport as unknown as Types.IViewport;
+    const annotation = {
+      data: { cachedStats: {} },
+      metadata: { toolName: 'Probe' },
+    };
+    try {
+      setViewportMeasurementStats(annotation, viewport, targetId, {
+        index: [0, 0, 0],
+        value: 12,
+      });
+      invalidateViewportMeasurementStats(annotation);
+      expect(
+        getViewportMeasurementStats(annotation, viewport, targetId)
+      ).toBeUndefined();
+    } finally {
+      fixture.cleanup();
+    }
+  });
+
+  it('indexes replacement associations without leaving the previous source active', () => {
+    const fixture = createFixture();
+    const viewport = fixture.viewport as unknown as Types.IViewport;
+    const annotation = { data: { cachedStats: {} } };
+    const replacementId = 'measurement:replacement-source';
+    const release = registerMeasurementImageAssociation(viewport, {
+      fullFrame: true,
+      displayed: { imageId: displayedId, identity },
+      dicom: { imageId: replacementId, identity },
+    });
+    try {
+      fixture.unregister();
+      setViewportMeasurementStats(annotation, viewport, targetId, {
+        index: [0, 0, 0],
+        value: 12,
+      });
+      const changed = (imageId: string) =>
+        eventTarget.dispatchEvent(
+          new CustomEvent(Enums.Events.IMAGE_CACHE_IMAGE_PIN_CHANGED, {
+            detail: { imageId, pinned: false },
+          })
+        );
+      changed(measurementId);
+      expect(
+        getViewportMeasurementStats(annotation, viewport, targetId)
+      ).toMatchObject({ value: 12 });
+      changed(replacementId);
+      expect(
+        getViewportMeasurementStats(annotation, viewport, targetId)
+      ).toBeUndefined();
+    } finally {
+      release();
+      fixture.cleanup();
+    }
+  });
+
+  it('requires native DICOM frame provenance rather than just a grayscale display', () => {
+    const fixture = createFixture();
+    const viewport = fixture.viewport as unknown as Types.IViewport;
+    fixture.unregister();
+    const pixelData = fixture.displayed.voxelManager.getScalarData();
+    const displayedImage = {
+      ...fixture.image,
+      imageId: displayedId,
+      slope: 1,
+      intercept: 0,
+      voxelManager: fixture.displayed.voxelManager,
+      getPixelData: () => pixelData,
+      imageFrame: {
+        samplesPerPixel: 1,
+        photometricInterpretation: 'MONOCHROME2',
+        pixelData,
+      },
+    };
+    cache.putImageSync(displayedId, displayedImage as Types.IImage);
+    try {
+      const source = measurementSourceForTarget(viewport, targetId);
+      expect(source?.kind).toBe('displayed');
+      expect(isQuantitativeMeasurementSource(source)).toBe(true);
+      displayedImage.imageFrame.pixelData = new Uint8Array(pixelData.length);
+      expect(isQuantitativeMeasurementSource(source)).toBe(false);
+      displayedImage.imageFrame.pixelData = pixelData;
+      Object.assign(displayedImage, { color: true, numberOfComponents: 3 });
+      expect(isQuantitativeMeasurementSource(source)).toBe(false);
+    } finally {
+      cache.removeImageLoadObject(displayedId, { force: true });
+      fixture.cleanup();
+    }
+  });
+
+  it('invalidates an unassociated offscreen image without redrawing the current frame', () => {
+    const fixture = createFixture();
+    const viewport = fixture.viewport as unknown as Types.IViewport;
+    const offscreenId = 'displayed:unassociated-offscreen';
+    const offscreenTarget = `imageId:${offscreenId}`;
+    const annotation = { data: { cachedStats: {} } };
+    const renderSpy = jest
+      .spyOn(annotationRenderingEngine, 'renderViewport')
+      .mockImplementation(() => {});
+    try {
+      setViewportMeasurementStats(annotation, viewport, offscreenTarget, {
+        index: [0, 0, 0],
+        value: 12,
+      });
+      eventTarget.dispatchEvent(
+        new CustomEvent(Enums.Events.IMAGE_CACHE_IMAGE_ADDED, {
+          detail: { image: { imageId: offscreenId } },
+        })
+      );
+      expect(
+        getViewportMeasurementStats(annotation, viewport, offscreenTarget)
+      ).toBeUndefined();
+      expect(renderSpy).not.toHaveBeenCalled();
+    } finally {
+      renderSpy.mockRestore();
+      fixture.cleanup();
+    }
+  });
+
+  it('adopts complete imported stats at the current revision and invalidates only on later changes', () => {
+    const fixture = createFixture();
+    const viewport = fixture.viewport as unknown as Types.IViewport;
+    const stats = { index: [0, 0, 0], value: 12, modalityUnit: 'HU' };
+    const annotation = {
+      data: { cachedStats: { [targetId]: stats } },
+      metadata: { toolName: 'Probe' },
+    };
+    try {
+      expect(
+        getViewportMeasurementStatsData(annotation, viewport, [targetId])
+          .cachedStats[targetId]
+      ).toBe(stats);
+      eventTarget.dispatchEvent(
+        new CustomEvent(Enums.Events.IMAGE_CACHE_IMAGE_REMOVED, {
+          detail: { imageId: measurementId },
+        })
+      );
+      expect(
+        getViewportMeasurementStats(annotation, viewport, targetId)
+      ).toBeUndefined();
+    } finally {
+      fixture.cleanup();
+    }
+  });
+
+  it('uses raw MR DICOM values when the entire linear transform is absent', () => {
+    const fixture = createFixture({
+      modality: 'MR',
+      plane: {
+        rowCosines: [1, 0, 0],
+        columnCosines: [0, 1, 0],
+        imagePositionPatient: [0, 0, 0],
+        rowPixelSpacing: 1,
+        columnPixelSpacing: 1,
+      },
+    });
+    try {
+      const source = measurementSourceForTarget(
+        fixture.viewport as unknown as Types.IViewport,
+        targetId
+      );
+      expect(source?.kind).toBe('dicom');
+      expect(measurementValue(source!, 20)).toBe(20);
+    } finally {
+      fixture.cleanup();
+    }
+  });
+
+  it.each([
+    { slope: 2 },
+    { intercept: 0 },
+    { slope: Number.NaN, intercept: 0 },
+  ])('rejects an incomplete or malformed MR transform %o', (transform) => {
+    const fixture = createFixture({
+      modality: 'MR',
+      plane: {
+        rowCosines: [1, 0, 0],
+        columnCosines: [0, 1, 0],
+        imagePositionPatient: [0, 0, 0],
+        rowPixelSpacing: 1,
+        columnPixelSpacing: 1,
+      },
+      ...transform,
+    });
+    try {
+      expect(
+        measurementSourceForTarget(
+          fixture.viewport as unknown as Types.IViewport,
+          targetId
+        )
+      ).toMatchObject({
+        kind: 'displayed',
+        fallbackReason: 'unsupported-scaling',
+      });
+    } finally {
+      fixture.cleanup();
+    }
+  });
+
   it('invalidates and redraws when a pre-registered source is admitted to cache', () => {
     const renderSpy = jest
       .spyOn(annotationRenderingEngine, 'renderViewport')

@@ -319,12 +319,22 @@ function frameMatchesId(
   frameNumber: number,
   requireQualifier: boolean
 ): boolean {
+  const withoutFragment = imageId.split('#', 1)[0];
+  const queryIndex = withoutFragment.indexOf('?');
+  const path =
+    queryIndex === -1 ? withoutFragment : withoutFragment.slice(0, queryIndex);
   const frames = Array.from(
-    imageId.matchAll(
-      /\/frames\/([^/?#]+)|[?&](?:frame|frameNumber|simpleFrameList)=([^&#]*)/gi
-    ),
-    (match) => match[1] ?? match[2]
+    path.matchAll(/\/frames\/([^/]+)/gi),
+    (match) => match[1]
   );
+  const query = new URLSearchParams(
+    queryIndex === -1 ? '' : withoutFragment.slice(queryIndex + 1)
+  );
+  query.forEach((value, name) => {
+    if (/^(?:frame|frameNumber|simpleFrameList)$/i.test(name)) {
+      frames.push(value);
+    }
+  });
   if (!frames.length) {
     return !requireQualifier || frameNumber === 1;
   }

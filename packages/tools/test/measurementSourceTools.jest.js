@@ -387,7 +387,11 @@ describe('DICOM measurement source in pixel and ROI tools', () => {
     releaseOld();
     expect(measurementSourceForTarget(viewport, targetId).kind).toBe('dicom');
     const otherViewport = { ...viewport };
-    expect(measurementSourceForTarget(otherViewport, targetId)).toBeUndefined();
+    expect(measurementSourceForTarget(otherViewport, targetId)).toMatchObject({
+      kind: 'displayed',
+      fallbackReason: 'no-association',
+      imageId: displayedId,
+    });
     expect(
       measurementSourceForTarget(viewport, 'volumeId:other')
     ).toBeUndefined();
@@ -396,6 +400,10 @@ describe('DICOM measurement source in pixel and ROI tools', () => {
     viewport.getCurrentMode = () => 'stack';
     expect(measurementSourceForTarget(viewport, targetId).kind).toBe('dicom');
     releaseNew();
-    expect(measurementSourceForTarget(viewport, targetId)).toBeUndefined();
+    expect(measurementSourceForTarget(viewport, targetId)).toMatchObject({
+      kind: 'displayed',
+      fallbackReason: 'no-association',
+      imageId: displayedId,
+    });
   });
 });

@@ -53,10 +53,11 @@ import { viewportSupportsImageSlices } from '../../utilities/viewportCapabilitie
 import { isViewportPreScaled } from '../../utilities/viewport/isViewportPreScaled';
 import {
   getViewportMeasurementStats,
-  getViewportMeasurementStatsData,
+  getViewportMeasurementRenderStatsData,
   invalidateViewportMeasurementStats,
   measurementROICalibration,
   measurementSourceForTarget,
+  isQuantitativeMeasurementSource,
   measurementVoxelManager,
   setViewportMeasurementStats,
 } from '../../utilities/measurementSourceForTarget';
@@ -1035,7 +1036,7 @@ class CircleROITool extends AnnotationTool {
       renderStatus = true;
 
       if (this.configuration.calculateStats) {
-        const viewportData = getViewportMeasurementStatsData(
+        const viewportData = getViewportMeasurementRenderStatsData(
           annotation,
           viewport,
           targetIds
@@ -1135,6 +1136,18 @@ class CircleROITool extends AnnotationTool {
         viewportSupportsImageSlices(viewport) &&
         (!contentMode || contentMode === 'stack') &&
         viewport.getCurrentImageId() === targetId.slice('imageId:'.length);
+      if (
+        targetId.startsWith('imageId:') &&
+        viewportSupportsImageSlices(viewport) &&
+        (!contentMode || contentMode === 'stack') &&
+        !isCurrentStackTarget
+      ) {
+        delete cachedStats[targetId];
+        continue;
+      }
+      const isQuantitative =
+        (!isCurrentStackTarget || !!source) &&
+        isQuantitativeMeasurementSource(source);
       const image =
         dicomSource?.imageData ??
         (isCurrentStackTarget
@@ -1311,6 +1324,7 @@ class CircleROITool extends AnnotationTool {
 
       cachedStats[targetId] = {
         Modality: metadata.Modality,
+        isQuantitative,
         area,
         isEmptyArea,
         areaUnit,
@@ -1341,7 +1355,9 @@ class CircleROITool extends AnnotationTool {
           ),
         };
 
-        const modalityUnit = dicomSource
+        const modalityUnit = !isQuantitative
+          ? undefined
+          : dicomSource
           ? dicomSource.rescaledUnits
           : getPixelValueUnits(
               metadata.Modality,
@@ -1546,14 +1562,14 @@ function defaultGetTextLines(data, targetIds: string[]): string[] {
   if (csUtils.isNumber(radius)) {
     const radiusLine = isEmptyArea
       ? `Radius: Oblique not supported`
-      : `Radius: ${csUtils.roundNumber(radius)} ${radiusUnit}`;
+      : `Radius: ${[csUtils.roundNumber(radius), radiusUnit].filter(Boolean).join(' ')}`;
     textLines.push(radiusLine);
   }
 
   if (csUtils.isNumber(area)) {
     const areaLine = isEmptyArea
       ? `Area: Oblique not supported`
-      : `Area: ${csUtils.roundNumber(area)} ${areaUnit}`;
+      : `Area: ${[csUtils.roundNumber(area), areaUnit].filter(Boolean).join(' ')}`;
     textLines.push(areaLine);
   }
 

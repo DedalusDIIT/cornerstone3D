@@ -227,6 +227,21 @@ describe('loadMeasurementImageFromPart10', () => {
     expect(createImage).not.toHaveBeenCalled();
   });
 
+  it('decodes query qualifiers, ignores fragments and unrelated values, and checks all qualifiers', async () => {
+    mockDecodedImage();
+    const id = 'measurement:decoded?note=frame%3D9&Fr%61me=%31#?frame=9';
+    const source = 'wadors:opaque/FRAMES/1?other=frame%3D8#frame=2';
+    await expect(request(id, getFixtureBytes(), 1, source).promise).resolves.toBeDefined();
+    for (const suffix of [
+      '?frame=%32',
+      '?frame=1&FRAME%4eUMBER=2',
+      '?simpleFrameList=1%2C2',
+      '?frame',
+    ]) {
+      await expect(request(`measurement:bad${suffix}`).promise).rejects.toThrow(/does not match imageId/i);
+    }
+  });
+
   it('rejects reduced decoding and target buffers but permits explicit full resolution', async () => {
     const bytes = getFixtureBytes();
     const identity = getIdentity(bytes);
@@ -523,5 +538,72 @@ describe('loadMeasurementImageFromPart10', () => {
     finishDecode!({ sizeInBytes: 4, getPixelData: () => new Uint8Array(4) });
     await expect(loadObject.promise).rejects.toThrow(/cache admission failed/i);
     expect(cache.getImage(measurementImageId)).toBeUndefined();
+  });
+
+  it.each(['resolve', 'reject'] as const)(
+    'allows immediate retry and ignores stale %s while the new load is pending',
+    async (outcome) => {
+      const deferred: Array<{
+        resolve: (value: unknown) => void;
+        reject: (error: Error) => void;
+      }> = [];
+      (createImage as jest.Mock).mockImplementation(
+        () => new Promise((resolve, reject) => deferred.push({ resolve, reject }))
+      );
+
+      const bytes = getFixtureBytes();
+      const first = request(measurementImageId, bytes);
+      const firstFailure = expect(first.promise).rejects.toThrow(
+        outcome === 'resolve' ? /cache admission failed/i : /stale decode/i
+      );
+      const oldMetadata = metaData.get('imagePixelModule', measurementImageId);
+      cache.removeImageLoadObject(measurementImageId);
+
+      const newBytes = Uint8Array.from(bytes);
+      newBytes[5] ^= 1;
+      const second = request(measurementImageId, newBytes);
+      const newMetadata = metaData.get('imagePixelModule', measurementImageId);
+      expect(second).not.toBe(first);
+      expect(newMetadata).toBeDefined();
+      expect(newMetadata).not.toBe(oldMetadata);
+      expect(deferred).toHaveLength(2);
+
+      if (outcome === 'resolve') {
+        deferred[0].resolve({ sizeInBytes: 4, getPixelData: () => new Uint8Array(4) });
+      } else {
+        deferred[0].reject(new Error('stale decode'));
+      }
+      await firstFailure;
+      expect(metaData.get('imagePixelModule', measurementImageId)).toBe(newMetadata);
+      expect(request(measurementImageId, newBytes)).toBe(second);
+      deferred[1].resolve({ sizeInBytes: 4, getPixelData: () => new Uint8Array(4) });
+      const image = await second.promise;
+      expect(cache.getImage(measurementImageId)).toBe(image);
+      expect(metaData.get('imagePixelModule', measurementImageId)).toBe(newMetadata);
+    }
+  );
+
+  it('keeps the successful retry and its metadata when the old decode finishes later', async () => {
+    const finish: Array<(image: unknown) => void> = [];
+    (createImage as jest.Mock).mockImplementation(
+      () => new Promise((resolve) => finish.push(resolve))
+    );
+    const bytes = getFixtureBytes();
+    const first = request(measurementImageId, bytes);
+    const staleFailure = expect(first.promise).rejects.toThrow(
+      /cache admission failed/i
+    );
+    cache.removeImageLoadObject(measurementImageId);
+    const second = request(measurementImageId, bytes);
+    const secondMetadata = metaData.get('imagePixelModule', measurementImageId);
+    finish[1]({ sizeInBytes: 4, getPixelData: () => new Uint8Array(4) });
+    const image = await second.promise;
+    finish[0]({ sizeInBytes: 4, getPixelData: () => new Uint8Array(4) });
+    await staleFailure;
+    first.decache?.();
+    expect(cache.getImage(measurementImageId)).toBe(image);
+    expect(metaData.get('imagePixelModule', measurementImageId)).toBe(
+      secondMetadata
+    );
   });
 });

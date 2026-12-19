@@ -50,9 +50,10 @@ import { viewportSupportsImageSlices } from '../../utilities/viewportCapabilitie
 import { isViewportPreScaled } from '../../utilities/viewport/isViewportPreScaled';
 import {
   getViewportMeasurementStats,
-  getViewportMeasurementStatsData,
+  getViewportMeasurementRenderStatsData,
   invalidateViewportMeasurementStats,
   measurementSourceForTarget,
+  isQuantitativeMeasurementSource,
   measurementValue,
   setViewportMeasurementStats,
 } from '../../utilities/measurementSourceForTarget';
@@ -547,6 +548,11 @@ class ProbeTool extends AnnotationTool {
         if (annotation.invalidated) {
           invalidateViewportMeasurementStats(annotation);
           cachedStats = undefined;
+          for (const id of Object.keys(data.cachedStats)) {
+            if (id.startsWith('imageId:') && id !== targetId) {
+              delete data.cachedStats[id];
+            }
+          }
         }
         const targetIdsToCalculate = annotation.invalidated
           ? Array.from(new Set([...Object.keys(data.cachedStats), targetId]))
@@ -644,7 +650,7 @@ class ProbeTool extends AnnotationTool {
         continue;
       }
 
-      const viewportData = getViewportMeasurementStatsData(
+      const viewportData = getViewportMeasurementRenderStatsData(
         annotation,
         viewport,
         [targetId]
@@ -711,6 +717,13 @@ class ProbeTool extends AnnotationTool {
         viewportSupportsImageSlices(viewport) &&
         (!contentMode || contentMode === 'stack') &&
         viewport.getCurrentImageId() === targetId.slice('imageId:'.length);
+      if (targetId.startsWith('imageId:') && !isCurrentStackTarget) {
+        delete cachedStats[targetId];
+        continue;
+      }
+      const isQuantitative =
+        (!isCurrentStackTarget || !!source) &&
+        isQuantitativeMeasurementSource(source);
       const image =
         dicomSource?.imageData ??
         (isCurrentStackTarget
@@ -743,11 +756,6 @@ class ProbeTool extends AnnotationTool {
         if (targetId.startsWith('imageId:') && modality !== 'ECG') {
           if (isCurrentStackTarget) {
             ijk[2] = viewport.getCurrentImageIdIndex();
-          } else {
-            const imageId = targetId.split('imageId:')[1];
-            const imageURI = csUtils.imageIdToURI(imageId);
-            const viewports = csUtils.getViewportsWithImageURI(imageURI);
-            ijk[2] = viewports[0].getCurrentImageIdIndex();
           }
         }
 
@@ -802,7 +810,8 @@ class ProbeTool extends AnnotationTool {
           index: ijk,
           value,
           Modality: modality,
-          modalityUnit,
+          modalityUnit: isQuantitative ? modalityUnit : undefined,
+          isQuantitative,
         };
         annotation.invalidated = true;
       } else {
@@ -810,6 +819,7 @@ class ProbeTool extends AnnotationTool {
         cachedStats[targetId] = {
           index: ijk,
           Modality: modality,
+          isQuantitative,
         };
       }
     }
@@ -830,9 +840,9 @@ class ProbeTool extends AnnotationTool {
 
 function defaultGetTextLines(data, targetId): string[] {
   const cachedVolumeStats = data.cachedStats[targetId];
-  const { index, value, modalityUnit } = cachedVolumeStats;
+  const { index, value, modalityUnit } = cachedVolumeStats ?? {};
 
-  if (value === undefined || !index) {
+  if (value == null || !index) {
     return;
   }
 
@@ -840,12 +850,17 @@ function defaultGetTextLines(data, targetId): string[] {
 
   textLines.push(`(${index[0]}, ${index[1]}, ${index[2]})`);
 
-  if (value instanceof Array && modalityUnit instanceof Array) {
+  if (value instanceof Array) {
     for (let i = 0; i < value.length; i++) {
-      textLines.push(`${csUtils.roundNumber(value[i])} ${modalityUnit[i]}`);
+      const unit = Array.isArray(modalityUnit) ? modalityUnit[i] : modalityUnit;
+      textLines.push(
+        [csUtils.roundNumber(value[i]), unit].filter(Boolean).join(' ')
+      );
     }
   } else {
-    textLines.push(`${csUtils.roundNumber(value)} ${modalityUnit}`);
+    textLines.push(
+      [csUtils.roundNumber(value), modalityUnit].filter(Boolean).join(' ')
+    );
   }
 
   return textLines;

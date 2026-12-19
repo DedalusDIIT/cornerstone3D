@@ -81,11 +81,30 @@ export default function installMeasurementMetadata(
     rescaleSlope?: number;
     rescaleIntercept?: number;
   };
-  for (const [tag, value] of [
-    ['x00281053', transform.rescaleSlope],
-    ['x00281052', transform.rescaleIntercept],
+  for (const [tag, field] of [
+    ['x00281053', 'rescaleSlope'],
+    ['x00281052', 'rescaleIntercept'],
   ] as const) {
-    if (frame.string(tag)?.trim() && !Number.isFinite(value)) {
+    const element = frame.elements[tag];
+    if (element && element.length > 16) {
+      throw new Error('Part 10 rescale slope/intercept is invalid');
+    }
+    const raw = element
+      ? Array.from(
+          frame.byteArray.subarray(
+            element.dataOffset,
+            element.dataOffset + element.length
+          ),
+          (byte) => String.fromCharCode(byte)
+        ).join('')
+      : '';
+    if (!raw || /^ *$/.test(raw)) {
+      transform[field] = undefined;
+    } else if (
+      !/^ *[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)? *$/.test(raw) ||
+      !Number.isFinite(Number(raw)) ||
+      !Number.isFinite(transform[field])
+    ) {
       throw new Error('Part 10 rescale slope/intercept is invalid');
     }
   }

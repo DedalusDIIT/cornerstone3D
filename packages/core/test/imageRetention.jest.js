@@ -28,6 +28,38 @@ describe('image retention', () => {
     jest.restoreAllMocks();
   });
 
+  it('admits a shrinking retained reload after the cache limit is lowered', async () => {
+    cache.putImageSync('hq', image('hq', 8));
+    cache.pinImage('hq', 'measurement');
+    cache.setPartialImage('hq', undefined, true);
+    cache.setMaxCacheSize(4);
+    const replacement = image('hq', 4);
+    await cache.putImageLoadObject('hq', {
+      promise: Promise.resolve(replacement),
+    });
+
+    expect(cache.getImage('hq')).toBe(replacement);
+    expect(cache.getCacheSize()).toBe(4);
+    expect(cache.isImagePinned('hq')).toBe(true);
+  });
+
+  it('counts released replacement bytes without evicting another retained image', async () => {
+    cache.putImageSync('hq', image('hq', 6));
+    cache.putImageSync('other', image('other', 2));
+    cache.pinImage('hq', 'measurement');
+    cache.pinImage('other', 'viewport');
+    cache.setPartialImage('hq', undefined, true);
+    cache.setMaxCacheSize(6);
+    const replacement = image('hq', 4);
+    await cache.putImageLoadObject('hq', {
+      promise: Promise.resolve(replacement),
+    });
+
+    expect(cache.getImage('hq')).toBe(replacement);
+    expect(cache.getImage('other')).toBeDefined();
+    expect(cache.getCacheSize()).toBe(6);
+  });
+
   it('retains an image until all distinct owners release it', () => {
     cache.putImageSync('hq', image('hq'));
     cache.pinImage('hq', 'viewport');

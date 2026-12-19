@@ -94,7 +94,8 @@ function part10(
   includeScaling = true,
   omitRescale?: 'slope' | 'intercept',
   selectedSlope = '2',
-  ultrasound = false
+  ultrasound = false,
+  selectedIntercept = '-1024'
 ): Uint8Array {
   const transform = (slope: string, intercept: string) =>
     sequence('00289145', [
@@ -120,7 +121,7 @@ function part10(
     ...(includeGeometry
       ? [sequence('00209113', [element('00200032', 'DS', '10\\20\\30')])]
       : []),
-    ...(includeScaling ? [transform(selectedSlope, '-1024')] : []),
+    ...(includeScaling ? [transform(selectedSlope, selectedIntercept)] : []),
   ]);
   // Frame 2 uses 12-bit signed representations (3996 => -100).
   const pixels = Buffer.alloc(16);
@@ -568,13 +569,55 @@ describe('Part 10 measurement image real decode and resolver integration', () =>
     }
   );
 
-  it('rejects a malformed present rescale value instead of treating it as absent', async () => {
+  it.each([
+    ['2junk', '-1024'],
+    ['2\\3', '-1024'],
+    ['0x10', '-1024'],
+    ['1e999', '-1024'],
+    ['not-a-number', '-1024'],
+    ['2', '-1024junk'],
+    ['2', 'Infinity'],
+    ['\t2', '-1024'],
+    ['2\n', '-1024'],
+    ['2 3', '-1024'],
+    ['12345678901234567', '-1024'],
+  ])('rejects malformed present rescale DS values %s / %s', async (slope, intercept) => {
     await expect(
       loadMeasurementImageFromPart10(
         measurementId,
-        part10(true, true, 'intercept', 'not-a-number'),
+        part10(true, true, undefined, slope, false, intercept),
         { sourceImageId: sourceId, ...identity }
       ).promise
     ).rejects.toThrow('Part 10 rescale slope/intercept is invalid');
+  });
+
+  it.each([
+    [' +2.5e+0 ', ' -1.024E3 ', 2.5, -1024],
+    ['.5', '+1.', 0.5, 1],
+  ])('accepts valid decimal strings %s / %s', async (slope, intercept, expectedSlope, expectedIntercept) => {
+    const image = await loadMeasurementImageFromPart10(
+      measurementId,
+      part10(true, true, undefined, slope, false, intercept),
+      { sourceImageId: sourceId, ...identity }
+    ).promise;
+    expect(image.slope).toBe(expectedSlope);
+    expect(image.intercept).toBe(expectedIntercept);
+  });
+
+  it.each([
+    ['', ''],
+    ['  ', ' '],
+  ])('treats blank rescale values as absent', async (slope, intercept) => {
+    const image = await loadMeasurementImageFromPart10(
+      measurementId,
+      part10(true, true, undefined, slope, false, intercept),
+      { sourceImageId: sourceId, ...identity }
+    ).promise;
+    expect(image.slope).toBeUndefined();
+    expect(image.intercept).toBeUndefined();
+    expect(metaData.get('modalityLutModule', measurementId)).toMatchObject({
+      rescaleSlope: undefined,
+      rescaleIntercept: undefined,
+    });
   });
 });

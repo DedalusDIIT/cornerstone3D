@@ -100,14 +100,11 @@ function imageIdMatchesMeasurementFrame(
     }
   }
   if (queryStart >= 0) {
-    for (const parameter of withoutFragment.slice(queryStart + 1).split('&')) {
-      const equals = parameter.indexOf('=');
-      if (equals < 0) {
-        continue;
-      }
-      const name = parameter.slice(0, equals).toLowerCase();
+    const parameters = new URLSearchParams(withoutFragment.slice(queryStart + 1));
+    for (const [key, value] of parameters) {
+      const name = key.toLowerCase();
       if (['frame', 'framenumber', 'simpleframelist'].includes(name)) {
-        frames.push(parameter.slice(equals + 1));
+        frames.push(value);
       }
     }
   }
@@ -339,7 +336,10 @@ function loadMeasurementImageFromPart10(
   const loadObject: Types.IImageLoadObject = {
     promise: promise as Promise<Types.IImage>,
     cancelFn: undefined,
-    decache: () => removeMetadata(),
+    decache: () => {
+      removeMetadata();
+      removePending();
+    },
   };
   // Core captures the decode promise synchronously, but intentionally swallows
   // admission errors. Expose a separate promise that verifies actual retention.
@@ -424,9 +424,9 @@ function loadImageFromPromise(
     promise: undefined,
   };
 
-  imageLoadObject.promise = new Promise((resolve, reject) => {
-    dataSetPromise.then(
-      (dataSet /* , xhr*/) => {
+  imageLoadObject.promise = dataSetPromise.then(
+    async (dataSet) => {
+      try {
         const pixelData = getPixelData(dataSet, frame);
         const transferSyntax = getDecodeTransferSyntax(dataSet);
         const loadEnd = new Date().getTime();
@@ -438,41 +438,25 @@ function loadImageFromPromise(
         );
 
         addDecache(imageLoadObject, imageId);
+        const image = (await imagePromise) as DICOMLoaderIImage;
+        image.data = dataSet;
+        const end = new Date().getTime();
 
-        imagePromise.then(
-          (image) => {
-            image = image as DICOMLoaderIImage;
-            image.data = dataSet;
-            const end = new Date().getTime();
-
-            image.loadTimeInMS = loadEnd - start;
-            image.totalTimeInMS = end - start;
-            image.imageQualityStatus = ImageQualityStatus.FULL_RESOLUTION;
-            if (
-              callbacks !== undefined &&
-              callbacks.imageDoneCallback !== undefined
-            ) {
-              callbacks.imageDoneCallback(image);
-            }
-            resolve(image);
-          },
-          function (error) {
-            // Reject the error, and the dataSet
-            reject({
-              error,
-              dataSet,
-            });
-          }
-        );
-      },
-      function (error) {
-        // Reject the error
-        reject({
-          error,
-        });
+        image.loadTimeInMS = loadEnd - start;
+        image.totalTimeInMS = end - start;
+        image.imageQualityStatus = ImageQualityStatus.FULL_RESOLUTION;
+        if (callbacks?.imageDoneCallback) {
+          callbacks.imageDoneCallback(image);
+        }
+        return image;
+      } catch (error) {
+        throw { error, dataSet };
       }
-    );
-  });
+    },
+    (error) => {
+      throw { error };
+    }
+  );
 
   return imageLoadObject;
 }
@@ -583,10 +567,10 @@ function loadImageFromNaturalizedMetadata(
   delete (options as Record<string, unknown>).loader;
 
   const schemeLoader = getLoaderForScheme(parsedImageId.scheme);
-  const frameIndex =
-    parsedImageId.pixelDataFrame !== undefined
-      ? parsedImageId.pixelDataFrame
-      : 0;
+  const requestedFrameIndex =
+    parsedImageId.pixelDataFrame ??
+    parsedImageId.frameResourcePixelDataFrame ??
+    0;
 
   const promise = (async (): Promise<DICOMLoaderIImage> => {
     const start = Date.now();
@@ -596,7 +580,7 @@ function loadImageFromNaturalizedMetadata(
         imageId,
         scheme: parsedImageId.scheme,
         url: parsedImageId.url,
-        frameIndex,
+        frameIndex: requestedFrameIndex,
       }
     );
 
@@ -625,6 +609,13 @@ function loadImageFromNaturalizedMetadata(
 
     const loadEnd = Date.now();
 
+    // A frame-resource response may contain a single-frame Part 10 object.
+    // A prefetched whole instance, however, needs the original selector.
+    const frameIndex =
+      parsedImageId.frameResourcePixelDataFrame !== undefined &&
+      Number(natural?.NumberOfFrames ?? 1) === 1
+        ? 0
+        : requestedFrameIndex;
     const frameData = metaData.getTyped(
       MetadataEnums.MetadataModules.COMPRESSED_FRAME_DATA,
       imageId,

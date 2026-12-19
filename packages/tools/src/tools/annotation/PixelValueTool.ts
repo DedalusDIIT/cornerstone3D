@@ -1,7 +1,5 @@
 import {
-  cache,
   eventTarget,
-  metaData,
   getEnabledElementByIds,
   Enums as CoreEnums,
   utilities,
@@ -12,7 +10,10 @@ import { drawTextBox } from '../../drawingSvg';
 import { getToolGroup } from '../../store/ToolGroupManager';
 import triggerAnnotationRender from '../../utilities/triggerAnnotationRender';
 import getViewportICamera from '../../utilities/getViewportICamera';
-import { measurementSourceForTarget } from '../../utilities/measurementSourceForTarget';
+import {
+  isQuantitativeMeasurementSource,
+  measurementSourceForTarget,
+} from '../../utilities/measurementSourceForTarget';
 import type { SVGDrawingHelper } from '../../types';
 import type { ProbeAnnotation } from '../../types/ToolSpecificAnnotationTypes';
 import ProbeTool from './ProbeTool';
@@ -66,6 +67,7 @@ class PixelValueTool extends ProbeTool {
   onSetToolPassive = (): void => this.cleanup();
   onSetToolEnabled = (): void => this.cleanup();
   onSetToolDisabled = (): void => this.cleanup();
+  onToolGroupDestroyed = (): void => this.cleanup();
 
   private viewportAdded = (evt: CustomEvent): void => {
     if (evt.detail.toolGroupId === this.toolGroupId) {
@@ -244,33 +246,11 @@ class PixelValueTool extends ProbeTool {
     let unit = getUnit
       ? getUnit(referencedImageId, Modality, modalityUnit)
       : modalityUnit;
-    const displayedImage = referencedImageId
-      ? cache.getImage(referencedImageId)
-      : undefined;
-    const frame = displayedImage?.imageFrame;
-    const sampledPixels = frame?.pixelData
-      ? viewport.getImageData()?.voxelManager?.getScalarData?.()
-      : undefined;
-    const hasQuantitativeDisplayPixels = Boolean(
-      displayedImage &&
-        !displayedImage.color &&
-        displayedImage.numberOfComponents === 1 &&
-        frame?.samplesPerPixel === 1 &&
-        frame.pixelData &&
-        frame.pixelData === sampledPixels &&
-        ['MONOCHROME1', 'MONOCHROME2'].includes(
-          frame.photometricInterpretation
-        ) &&
-        !displayedImage.modalityLUT &&
-        !metaData.get('modalityLutModule', referencedImageId)
-          ?.modalityLUTSequence?.length &&
-        (displayedImage.preScale?.scaled === true ||
-          (displayedImage.slope === 1 && displayedImage.intercept === 0))
-    );
     const canLabelHU =
       source?.kind === 'dicom'
         ? source.rescaledUnits?.trim().toUpperCase() === 'HU'
-        : hasQuantitativeDisplayPixels &&
+        : (!targetId.startsWith('imageId:') || !!source) &&
+          isQuantitativeMeasurementSource(source) &&
           modalityUnit?.trim().toUpperCase() === 'HU';
     if (
       targetId.startsWith('imageId:') &&

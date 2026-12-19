@@ -231,14 +231,18 @@ describe('loadMeasurementImageFromPart10', () => {
     mockDecodedImage();
     const id = 'measurement:decoded?note=frame%3D9&Fr%61me=%31#?frame=9';
     const source = 'wadors:opaque/FRAMES/1?other=frame%3D8#frame=2';
-    await expect(request(id, getFixtureBytes(), 1, source).promise).resolves.toBeDefined();
+    await expect(
+      request(id, getFixtureBytes(), 1, source).promise
+    ).resolves.toBeDefined();
     for (const suffix of [
       '?frame=%32',
       '?frame=1&FRAME%4eUMBER=2',
       '?simpleFrameList=1%2C2',
       '?frame',
     ]) {
-      await expect(request(`measurement:bad${suffix}`).promise).rejects.toThrow(/does not match imageId/i);
+      await expect(request(`measurement:bad${suffix}`).promise).rejects.toThrow(
+        /does not match imageId/i
+      );
     }
   });
 
@@ -548,7 +552,8 @@ describe('loadMeasurementImageFromPart10', () => {
         reject: (error: Error) => void;
       }> = [];
       (createImage as jest.Mock).mockImplementation(
-        () => new Promise((resolve, reject) => deferred.push({ resolve, reject }))
+        () =>
+          new Promise((resolve, reject) => deferred.push({ resolve, reject }))
       );
 
       const bytes = getFixtureBytes();
@@ -569,17 +574,27 @@ describe('loadMeasurementImageFromPart10', () => {
       expect(deferred).toHaveLength(2);
 
       if (outcome === 'resolve') {
-        deferred[0].resolve({ sizeInBytes: 4, getPixelData: () => new Uint8Array(4) });
+        deferred[0].resolve({
+          sizeInBytes: 4,
+          getPixelData: () => new Uint8Array(4),
+        });
       } else {
         deferred[0].reject(new Error('stale decode'));
       }
       await firstFailure;
-      expect(metaData.get('imagePixelModule', measurementImageId)).toBe(newMetadata);
+      expect(metaData.get('imagePixelModule', measurementImageId)).toBe(
+        newMetadata
+      );
       expect(request(measurementImageId, newBytes)).toBe(second);
-      deferred[1].resolve({ sizeInBytes: 4, getPixelData: () => new Uint8Array(4) });
+      deferred[1].resolve({
+        sizeInBytes: 4,
+        getPixelData: () => new Uint8Array(4),
+      });
       const image = await second.promise;
       expect(cache.getImage(measurementImageId)).toBe(image);
-      expect(metaData.get('imagePixelModule', measurementImageId)).toBe(newMetadata);
+      expect(metaData.get('imagePixelModule', measurementImageId)).toBe(
+        newMetadata
+      );
     }
   );
 

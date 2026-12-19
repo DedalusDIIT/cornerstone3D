@@ -581,28 +581,34 @@ describe('Part 10 measurement image real decode and resolver integration', () =>
     ['2\n', '-1024'],
     ['2 3', '-1024'],
     ['12345678901234567', '-1024'],
-  ])('rejects malformed present rescale DS values %s / %s', async (slope, intercept) => {
-    await expect(
-      loadMeasurementImageFromPart10(
-        measurementId,
-        part10(true, true, undefined, slope, false, intercept),
-        { sourceImageId: sourceId, ...identity }
-      ).promise
-    ).rejects.toThrow('Part 10 rescale slope/intercept is invalid');
-  });
+  ])(
+    'rejects malformed present rescale DS values %s / %s',
+    async (slope, intercept) => {
+      await expect(
+        loadMeasurementImageFromPart10(
+          measurementId,
+          part10(true, true, undefined, slope, false, intercept),
+          { sourceImageId: sourceId, ...identity }
+        ).promise
+      ).rejects.toThrow('Part 10 rescale slope/intercept is invalid');
+    }
+  );
 
   it.each([
     [' +2.5e+0 ', ' -1.024E3 ', 2.5, -1024],
     ['.5', '+1.', 0.5, 1],
-  ])('accepts valid decimal strings %s / %s', async (slope, intercept, expectedSlope, expectedIntercept) => {
-    const image = await loadMeasurementImageFromPart10(
-      measurementId,
-      part10(true, true, undefined, slope, false, intercept),
-      { sourceImageId: sourceId, ...identity }
-    ).promise;
-    expect(image.slope).toBe(expectedSlope);
-    expect(image.intercept).toBe(expectedIntercept);
-  });
+  ])(
+    'accepts valid decimal strings %s / %s',
+    async (slope, intercept, expectedSlope, expectedIntercept) => {
+      const image = await loadMeasurementImageFromPart10(
+        measurementId,
+        part10(true, true, undefined, slope, false, intercept),
+        { sourceImageId: sourceId, ...identity }
+      ).promise;
+      expect(image.slope).toBe(expectedSlope);
+      expect(image.intercept).toBe(expectedIntercept);
+    }
+  );
 
   it.each([
     ['', ''],

@@ -982,12 +982,12 @@ class RectangleROITool extends AnnotationTool {
         const area = usePixelArea
           ? vec3.length(vec3.cross(vec3.create(), indexX, indexY))
           : useSpatialUltrasound
-          ? Math.abs(
-              (x[0] - origin[0]) * (y[1] - origin[1]) -
-                (x[1] - origin[1]) * (y[0] - origin[0])
-            ) /
-            (calibrate.scale * calibrate.scaleY)
-          : Math.abs(width * height);
+            ? Math.abs(
+                (x[0] - origin[0]) * (y[1] - origin[1]) -
+                  (x[1] - origin[1]) * (y[0] - origin[0])
+              ) /
+              (calibrate.scale * calibrate.scaleY)
+            : Math.abs(width * height);
         const { areaUnit } = calibrate;
 
         const pixelUnitsOptions = {
@@ -1003,12 +1003,12 @@ class RectangleROITool extends AnnotationTool {
         const modalityUnit = !isQuantitative
           ? undefined
           : dicomSource
-          ? dicomSource.rescaledUnits
-          : getPixelValueUnits(
-              metadata.Modality,
-              annotation.metadata.referencedImageId,
-              pixelUnitsOptions
-            );
+            ? dicomSource.rescaledUnits
+            : getPixelValueUnits(
+                metadata.Modality,
+                annotation.metadata.referencedImageId,
+                pixelUnitsOptions
+              );
 
         // The older code walked the index bounding box and applied no shape
         // test, which is exact only while the rectangle stays aligned with the

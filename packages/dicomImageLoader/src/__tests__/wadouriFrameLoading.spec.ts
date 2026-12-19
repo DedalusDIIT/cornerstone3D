@@ -56,7 +56,9 @@ it('retains the frame-resource URL and exposes its selector separately from lega
     pixelDataFrame: undefined,
     frameResourcePixelDataFrame: 1,
   });
-  expect(parseImageId('wadouri:https://example.test/instance?frame=2')).toMatchObject({
+  expect(
+    parseImageId('wadouri:https://example.test/instance?frame=2')
+  ).toMatchObject({
     url: 'https://example.test/instance',
     frame: 2,
     pixelDataFrame: 1,
@@ -85,7 +87,10 @@ it('fetches the unchanged frame resource and decodes its single-frame Part 10 at
 
   await loadImageFromNaturalizedMetadata(imageId).promise;
 
-  expect(xhrRequest).toHaveBeenCalledWith(imageId.slice('dicomweb:'.length), imageId);
+  expect(xhrRequest).toHaveBeenCalledWith(
+    imageId.slice('dicomweb:'.length),
+    imageId
+  );
   expect(createImage).toHaveBeenCalledWith(
     imageId,
     expect.any(Uint8Array),
@@ -109,8 +114,17 @@ it('rejects legacy dataset processing and callback errors instead of leaving loa
   const dataSet = dicomParser.parseDicom(fixture());
   const callbackError = new Error('callback failed');
   await expect(
-    loadImageFromPromise(Promise.resolve(dataSet), base, 0, base, {}, {
-      imageDoneCallback: () => { throw callbackError; },
-    }).promise
+    loadImageFromPromise(
+      Promise.resolve(dataSet),
+      base,
+      0,
+      base,
+      {},
+      {
+        imageDoneCallback: () => {
+          throw callbackError;
+        },
+      }
+    ).promise
   ).rejects.toEqual({ error: callbackError, dataSet });
 });

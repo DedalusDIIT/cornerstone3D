@@ -1,9 +1,12 @@
 import vtkImageData from '@kitware/vtk.js/Common/DataModel/ImageData';
+import { expect, it } from '@jest/globals';
 import { utilities } from '@cornerstonejs/core';
+import type { Types } from '@cornerstonejs/core';
 import ProbeTool from './ProbeTool';
 import CircleROITool from './CircleROITool';
 import RectangleROITool from './RectangleROITool';
 import * as measurementSources from '../../utilities/measurementSourceForTarget';
+import type { MeasurementSource } from '../../utilities/resolveMeasurementSource';
 
 const imageId = 'test:current';
 const target = `imageId:${imageId}`;
@@ -21,27 +24,31 @@ const region = {
 
 function fixture(
   modality = 'US',
-  calibration = { sequenceOfUltrasoundRegions: [region] },
+  calibration: Partial<Types.IImageCalibration> = {
+    sequenceOfUltrasoundRegions: [region],
+  },
   depth = 1
 ) {
   const vtk = vtkImageData.newInstance();
   vtk.setDimensions(64, 64, depth);
   vtk.setDirection(new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1]));
-  vtk.setSpacing(2, 1, 1);
-  vtk.setOrigin(0, 0, 0);
-  const image = {
+  vtk.setSpacing([2, 1, 1]);
+  vtk.setOrigin([0, 0, 0]);
+  const scalarData = new Uint8Array(64 * 64).fill(7);
+  const image: Types.IImageData = {
     dimensions: [64, 64, depth],
     direction: [1, 0, 0, 0, 1, 0, 0, 0, 1],
     spacing: [2, 1, 1],
     origin: [0, 0, 0],
     imageData: vtk,
-    metadata: { Modality: modality },
+    metadata: { Modality: modality, FrameOfReferenceUID: 'test-frame' },
     hasPixelSpacing: false,
-    calibration,
+    calibration: calibration as Types.IImageCalibration,
+    scalarData,
     voxelManager: utilities.VoxelManager.createImageVoxelManager({
       width: 64,
       height: 64,
-      scalarData: new Uint8Array(64 * 64).fill(7),
+      scalarData,
     }),
   };
   const viewport = {
@@ -60,10 +67,13 @@ function fixture(
 function annotation(
   points,
   key = target,
-  metadata = { viewPlaneNormal: [0, 0, 1] }
+  metadata: { viewPlaneNormal?: number[] } = { viewPlaneNormal: [0, 0, 1] }
 ) {
   return {
-    data: { cachedStats: { [key]: {} }, handles: { points } },
+    data: {
+      cachedStats: { [key]: {} } as Record<string, Record<string, unknown>>,
+      handles: { points },
+    },
     invalidated: false,
     metadata: { referencedImageId: imageId, ...metadata },
   };
@@ -91,22 +101,42 @@ describe('measurement geometry and current stack target', () => {
         tool instanceof ProbeTool
           ? [[40, 20, 0]]
           : tool instanceof CircleROITool
-            ? [[40, 20, 0], [44, 20, 0]]
-            : [[36, 18, 0], [44, 18, 0], [36, 22, 0], [44, 22, 0]];
-      const base = {
-        imageId, imageData: image, modality: 'CT',
-        isPreScaled: false, isSuvScaled: false,
-        slope: 2, intercept: -100, rescaledUnits: 'HU',
+            ? [
+                [40, 20, 0],
+                [44, 20, 0],
+              ]
+            : [
+                [36, 18, 0],
+                [44, 18, 0],
+                [36, 22, 0],
+                [44, 22, 0],
+              ];
+      const base: Omit<MeasurementSource, 'kind'> = {
+        imageId,
+        imageData: image,
+        modality: 'CT',
+        isPreScaled: false,
+        isSuvScaled: false,
+        slope: 2,
+        intercept: -100,
+        rescaledUnits: 'HU',
+        units: 'raw',
+        modalityLUT: undefined,
       };
-      const source = jest.spyOn(measurementSources, 'measurementSourceForTarget');
+      const source = jest.spyOn(
+        measurementSources,
+        'measurementSourceForTarget'
+      );
       try {
-        source.mockReturnValue({ ...base, kind: 'displayed' } as any);
+        source.mockReturnValue({ ...base, kind: 'displayed' });
         const displayed = run(tool, annotation(points), viewport);
         expect(displayed.isQuantitative).toBe(false);
         expect(displayed.modalityUnit).toBeUndefined();
-        expect(tool instanceof ProbeTool ? displayed.value : displayed.mean).toBe(7);
+        expect(
+          tool instanceof ProbeTool ? displayed.value : displayed.mean
+        ).toBe(7);
 
-        source.mockReturnValue({ ...base, kind: 'dicom' } as any);
+        source.mockReturnValue({ ...base, kind: 'dicom' });
         const dicom = run(tool, annotation(points), viewport);
         expect(dicom.isQuantitative).toBe(true);
         expect(dicom.modalityUnit).toBe('HU');
@@ -124,7 +154,7 @@ describe('measurement geometry and current stack target', () => {
       other.voxelManager.getAtIJKPoint = () => 99;
       const tool = new Tool();
       const lookup = jest.fn(() => other);
-      tool.getTargetImageData = lookup;
+      tool['getTargetImageData'] = lookup;
       const points =
         tool instanceof ProbeTool
           ? [[40, 20, 0]]
@@ -155,8 +185,8 @@ describe('measurement geometry and current stack target', () => {
     (Tool) => {
       const { viewport, image } = fixture('CT', undefined);
       const tool = new Tool();
-      const lookup = jest.fn(() => image);
-      tool.getTargetImageData = lookup;
+      const lookup = jest.fn<Types.IImageData, [string]>(() => image);
+      tool['getTargetImageData'] = lookup;
       const points =
         tool instanceof ProbeTool
           ? [[40, 20, 0]]
@@ -182,8 +212,8 @@ describe('measurement geometry and current stack target', () => {
       const { viewport, image } = fixture('CT', undefined);
       const volumeViewport = { ...viewport, getCurrentMode: () => 'volume' };
       const tool = new Tool();
-      const lookup = jest.fn(() => image);
-      tool.getTargetImageData = lookup;
+      const lookup = jest.fn<Types.IImageData, [string]>(() => image);
+      tool['getTargetImageData'] = lookup;
       const points =
         tool instanceof CircleROITool
           ? [
@@ -276,7 +306,7 @@ describe('measurement geometry and current stack target', () => {
   it('never obtains an offscreen stack target from another viewport', () => {
     const { viewport, image } = fixture('CT', {});
     const tool = new ProbeTool();
-    const lookup = jest.fn(() => image);
+    const lookup = jest.fn<Types.IImageData, [string]>(() => image);
     tool['getTargetImageData'] = lookup;
     const ann = annotation([[40, 20, 0]]);
     ann.data.cachedStats['imageId:test:offscreen'] = { value: 99 };
@@ -293,9 +323,18 @@ describe('measurement geometry and current stack target', () => {
       const tool = new Tool();
       const lookup = jest.fn(() => image);
       tool['getTargetImageData'] = lookup;
-      const points = tool instanceof CircleROITool
-        ? [[40, 20, 0], [44, 20, 0]]
-        : [[36, 18, 0], [44, 18, 0], [36, 22, 0], [44, 22, 0]];
+      const points =
+        tool instanceof CircleROITool
+          ? [
+              [40, 20, 0],
+              [44, 20, 0],
+            ]
+          : [
+              [36, 18, 0],
+              [44, 18, 0],
+              [36, 22, 0],
+              [44, 22, 0],
+            ];
       const ann = annotation(points);
       ann.data.cachedStats['imageId:test:offscreen'] = { mean: 99 };
       run(tool, ann, viewport);

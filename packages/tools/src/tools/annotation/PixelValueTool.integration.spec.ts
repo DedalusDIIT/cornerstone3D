@@ -9,6 +9,7 @@ import {
   metaData,
   utilities,
 } from '@cornerstonejs/core';
+import type { Types } from '@cornerstonejs/core';
 import { Events } from '../../enums';
 import { drawTextBox } from '../../drawingSvg';
 import { addTool } from '../../store/addTool';
@@ -23,6 +24,7 @@ import {
   setViewportMeasurementStats,
 } from '../../utilities/measurementSourceForTarget';
 import PixelValueTool from './PixelValueTool';
+import { expect, it } from '@jest/globals';
 
 jest.mock('@cornerstonejs/core', () => {
   const core = jest.requireActual('@cornerstonejs/core');
@@ -58,13 +60,13 @@ describe('PixelValueTool tool-group and render integration', () => {
     frameNumber: 2,
   };
   let element: HTMLDivElement;
-  let viewport: any;
-  let displayed: any;
-  let group: any;
+  let viewport: ReturnType<typeof createViewport>;
+  let displayed: ReturnType<typeof createDisplayed>;
+  let group: ReturnType<typeof createToolGroup>;
   let tool: PixelValueTool;
   let frames: FrameRequestCallback[];
   let release: (() => void) | undefined;
-  let engine: any;
+  let engine: { id: string; renderViewport: jest.Mock };
 
   const move = () =>
     element.dispatchEvent(
@@ -79,6 +81,38 @@ describe('PixelValueTool tool-group and render integration', () => {
     const callbacks = frames.splice(0);
     callbacks.forEach((callback) => callback(0));
   };
+
+  const createDisplayed = (
+    source: Parameters<typeof utilities.getImageDataMetadata>[0]
+  ) => ({
+    ...utilities.getImageDataMetadata(source),
+    metadata: { Modality: 'CT', FrameOfReferenceUID: 'for' },
+    hasPixelSpacing: true,
+    imageData: { worldToIndex: ([x, y, z]: Types.Point3) => [x, y, z] },
+    voxelManager: { getAtIJKPoint: ([x, y]: Types.Point3) => 40 + x + 5 * y },
+  });
+  const createViewport = () => ({
+    id: viewportId,
+    element,
+    getCurrentImageId: jest.fn(() => displayedId),
+    getCurrentImageIdIndex: () => 1,
+    getImageIds: () => [displayedId],
+    hasImageURI: () => true,
+    getImageData: () => displayed,
+    getViewReferenceId: () => `imageId:${displayedId}`,
+    getViewReference: () => ({
+      viewPlaneNormal: [0, 0, 1] as Types.Point3,
+      viewUp: [0, 1, 0] as Types.Point3,
+    }),
+    getCamera: () => ({
+      viewPlaneNormal: [0, 0, 1] as Types.Point3,
+      viewUp: [0, 1, 0] as Types.Point3,
+    }),
+    getRenderingEngine: () => engine,
+    canvasToWorld: ([x, y]: Types.Point2): Types.Point3 => [x, y, 0],
+    setStack: jest.fn(),
+    render: jest.fn(),
+  });
 
   beforeEach(() => {
     frames = [];
@@ -138,13 +172,7 @@ describe('PixelValueTool tool-group and render integration', () => {
     jest.spyOn(metaData, 'get').mockImplementation((type) => modules[type]);
     cache.putImageSync(dicomId, source as never);
     cache.pinImage(dicomId, 'pixel-value-test');
-    displayed = {
-      ...utilities.getImageDataMetadata(source as never),
-      metadata: { Modality: 'CT', FrameOfReferenceUID: 'for' },
-      hasPixelSpacing: true,
-      imageData: { worldToIndex: ([x, y, z]) => [x, y, z] },
-      voxelManager: { getAtIJKPoint: ([x, y]) => 40 + x + 5 * y },
-    };
+    displayed = createDisplayed(source as never);
     cache.putImageSync(displayedId, {
       imageId: displayedId,
       rows: 5,
@@ -160,25 +188,7 @@ describe('PixelValueTool tool-group and render integration', () => {
     } as never);
     cache.pinImage(displayedId, displayedPin);
     engine = { id: engineId, renderViewport: jest.fn() };
-    viewport = {
-      id: viewportId,
-      element,
-      getCurrentImageId: jest.fn(() => displayedId),
-      getCurrentImageIdIndex: () => 1,
-      getImageIds: () => [displayedId],
-      hasImageURI: () => true,
-      getImageData: () => displayed,
-      getViewReferenceId: () => `imageId:${displayedId}`,
-      getViewReference: () => ({
-        viewPlaneNormal: [0, 0, 1],
-        viewUp: [0, 1, 0],
-      }),
-      getCamera: () => ({ viewPlaneNormal: [0, 0, 1], viewUp: [0, 1, 0] }),
-      getRenderingEngine: () => engine,
-      canvasToWorld: ([x, y]) => [x, y, 0],
-      setStack: jest.fn(),
-      render: jest.fn(),
-    };
+    viewport = createViewport();
     const enabled = {
       viewport,
       viewportId,
@@ -197,7 +207,7 @@ describe('PixelValueTool tool-group and render integration', () => {
     group = createToolGroup(groupId);
     group.addTool(PixelValueTool.toolName);
     group.setToolActive(PixelValueTool.toolName);
-    tool = group.getToolInstance(PixelValueTool.toolName);
+    tool = group.getToolInstance(PixelValueTool.toolName) as PixelValueTool;
     group.addViewport(viewportId, engineId);
     engine.renderViewport.mockClear();
     (drawTextBox as jest.Mock).mockClear();
@@ -233,7 +243,7 @@ describe('PixelValueTool tool-group and render integration', () => {
         [13, 33],
         expect.anything()
       );
-      release = registerMeasurementImageAssociation(viewport, {
+      release = registerMeasurementImageAssociation(viewport as never, {
         displayed: { imageId: displayedId, identity },
         dicom: { imageId: dicomId, identity },
         fullFrame: true,
@@ -314,9 +324,14 @@ describe('PixelValueTool tool-group and render integration', () => {
     move();
     flush();
     expect(drawTextBox).toHaveBeenLastCalledWith(
-      expect.anything(), expect.any(String), '0', ['46'], [13, 33], expect.anything()
+      expect.anything(),
+      expect.any(String),
+      '0',
+      ['46'],
+      [13, 33],
+      expect.anything()
     );
-    release = registerMeasurementImageAssociation(viewport, {
+    release = registerMeasurementImageAssociation(viewport as never, {
       displayed: { imageId: displayedId, identity },
       dicom: { imageId: dicomId, identity },
       fullFrame: true,
@@ -325,41 +340,75 @@ describe('PixelValueTool tool-group and render integration', () => {
     move();
     flush();
     expect(drawTextBox).toHaveBeenLastCalledWith(
-      expect.anything(), expect.any(String), '0', ['-112 HU'], [13, 33], expect.anything()
+      expect.anything(),
+      expect.any(String),
+      '0',
+      ['-112 HU'],
+      [13, 33],
+      expect.anything()
     );
   });
 
   it('exports persistent probe statistics only after resolving quantitative DICOM', () => {
     const target = `imageId:${displayedId}`;
-    const ann: any = {
+    const ann = {
       metadata: { toolName: 'Probe', referencedImageId: displayedId },
       invalidated: false,
-      data: { handles: { points: [[1, 1, 0]] }, cachedStats: { [target]: {} } },
+      data: {
+        handles: { points: [[1, 1, 0] as Types.Point3] },
+        cachedStats: { [target]: {} } as Record<
+          string,
+          { value?: number; modalityUnit?: string; isQuantitative?: boolean }
+        >,
+      },
     };
     const calculate = () => {
-      tool._calculateCachedStats(ann, engine, { viewport }, undefined, true);
-      setViewportMeasurementStats(ann, viewport, target, ann.data.cachedStats[target]);
+      tool._calculateCachedStats(
+        ann,
+        engine,
+        { viewport } as never,
+        undefined,
+        true
+      );
+      setViewportMeasurementStats(
+        ann,
+        viewport as never,
+        target,
+        ann.data.cachedStats[target]
+      );
       return ann.data.cachedStats[target];
     };
     expect(calculate()).toMatchObject({ value: 46, isQuantitative: false });
     expect(ann.data.cachedStats[target].modalityUnit).toBeUndefined();
-    expect(getViewportMeasurementStatsData(ann, viewport, [target]).cachedStats).toEqual({});
-    release = registerMeasurementImageAssociation(viewport, {
+    expect(
+      getViewportMeasurementStatsData(ann, viewport as never, [target])
+        .cachedStats
+    ).toEqual({});
+    release = registerMeasurementImageAssociation(viewport as never, {
       displayed: { imageId: displayedId, identity },
       dicom: { imageId: dicomId, identity },
       fullFrame: true,
     });
-    expect(calculate()).toMatchObject({ value: -112, modalityUnit: 'HU', isQuantitative: true });
-    expect(getViewportMeasurementStatsData(ann, viewport, [target]).cachedStats[target]).toMatchObject({ value: -112 });
+    expect(calculate()).toMatchObject({
+      value: -112,
+      modalityUnit: 'HU',
+      isQuantitative: true,
+    });
+    expect(
+      getViewportMeasurementStatsData(ann, viewport as never, [target])
+        .cachedStats[target]
+    ).toMatchObject({ value: -112 });
   });
 
   it('does not let a callback relabel a non-HU DICOM source as HU', () => {
     const getMetadata = (metaData.get as jest.Mock).getMockImplementation();
     (metaData.get as jest.Mock).mockImplementation((type, ...args) =>
-      type === 'modalityLutModule' ? { rescaleType: 'OD' } : getMetadata(type, ...args)
+      type === 'modalityLutModule'
+        ? { rescaleType: 'OD' }
+        : getMetadata(type, ...args)
     );
     tool.configuration.getUnit = jest.fn(() => 'HU');
-    release = registerMeasurementImageAssociation(viewport, {
+    release = registerMeasurementImageAssociation(viewport as never, {
       displayed: { imageId: displayedId, identity },
       dicom: { imageId: dicomId, identity },
       fullFrame: true,
@@ -387,7 +436,9 @@ describe('PixelValueTool tool-group and render integration', () => {
     const image = cache.getImage(displayedId);
     const pixelData = Int16Array.from({ length: 25 }, (_, i) => 40 + i);
     const voxelManager = utilities.VoxelManager.createImageVoxelManager({
-      width: 5, height: 5, scalarData: pixelData,
+      width: 5,
+      height: 5,
+      scalarData: pixelData,
     });
     Object.assign(displayed, { voxelManager });
     Object.assign(image, {
@@ -411,20 +462,26 @@ describe('PixelValueTool tool-group and render integration', () => {
   });
 
   it('reattaches after element enable only for its own viewport', () => {
-    eventTarget.dispatchEvent(new CustomEvent(CoreEnums.Events.ELEMENT_DISABLED, {
-      detail: { element, viewportId, renderingEngineId: engineId },
-    }));
+    eventTarget.dispatchEvent(
+      new CustomEvent(CoreEnums.Events.ELEMENT_DISABLED, {
+        detail: { element, viewportId, renderingEngineId: engineId },
+      })
+    );
     flush();
     move();
     expect(frames).toHaveLength(0);
-    eventTarget.dispatchEvent(new CustomEvent(CoreEnums.Events.ELEMENT_ENABLED, {
-      detail: { element, viewportId: 'foreign', renderingEngineId: engineId },
-    }));
+    eventTarget.dispatchEvent(
+      new CustomEvent(CoreEnums.Events.ELEMENT_ENABLED, {
+        detail: { element, viewportId: 'foreign', renderingEngineId: engineId },
+      })
+    );
     move();
     expect(frames).toHaveLength(0);
-    eventTarget.dispatchEvent(new CustomEvent(CoreEnums.Events.ELEMENT_ENABLED, {
-      detail: { element, viewportId, renderingEngineId: engineId },
-    }));
+    eventTarget.dispatchEvent(
+      new CustomEvent(CoreEnums.Events.ELEMENT_ENABLED, {
+        detail: { element, viewportId, renderingEngineId: engineId },
+      })
+    );
     move();
     flush();
     expect(drawTextBox).toHaveBeenCalled();

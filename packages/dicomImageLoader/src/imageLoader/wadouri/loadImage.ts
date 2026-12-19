@@ -100,7 +100,9 @@ function imageIdMatchesMeasurementFrame(
     }
   }
   if (queryStart >= 0) {
-    const parameters = new URLSearchParams(withoutFragment.slice(queryStart + 1));
+    const parameters = new URLSearchParams(
+      withoutFragment.slice(queryStart + 1)
+    );
     for (const [key, value] of parameters) {
       const name = key.toLowerCase();
       if (['frame', 'framenumber', 'simpleframelist'].includes(name)) {

@@ -1358,12 +1358,12 @@ class CircleROITool extends AnnotationTool {
         const modalityUnit = !isQuantitative
           ? undefined
           : dicomSource
-          ? dicomSource.rescaledUnits
-          : getPixelValueUnits(
-              metadata.Modality,
-              annotation.metadata.referencedImageId,
-              pixelUnitsOptions
-            );
+            ? dicomSource.rescaledUnits
+            : getPixelValueUnits(
+                metadata.Modality,
+                annotation.metadata.referencedImageId,
+                pixelUnitsOptions
+              );
 
         // A circle drawn on the viewport is a circle in the annotation
         // plane, whatever the orientation of that plane. The shared sampler

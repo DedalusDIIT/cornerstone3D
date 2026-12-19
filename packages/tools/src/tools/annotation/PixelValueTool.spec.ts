@@ -3,11 +3,13 @@ import {
   Enums as CoreEnums,
   getEnabledElementByIds,
 } from '@cornerstonejs/core';
+import type { Types } from '@cornerstonejs/core';
 import { Events } from '../../enums';
 import { drawTextBox } from '../../drawingSvg';
 import { getToolGroup } from '../../store/ToolGroupManager';
 import triggerAnnotationRender from '../../utilities/triggerAnnotationRender';
 import PixelValueTool from './PixelValueTool';
+import { expect, it } from '@jest/globals';
 
 jest.mock('@cornerstonejs/core', () => ({
   ...jest.requireActual('@cornerstonejs/core'),
@@ -27,12 +29,40 @@ jest.mock('../../utilities/getViewportICamera', () => () => ({
   viewUp: [0, 1, 0],
 }));
 
+class TestPixelValueTool extends PixelValueTool {
+  public getTargetId(...args: Parameters<PixelValueTool['getTargetId']>) {
+    return super.getTargetId(...args);
+  }
+
+  public getReferencedImageId(
+    ...args: Parameters<PixelValueTool['getReferencedImageId']>
+  ) {
+    return super.getReferencedImageId(...args);
+  }
+
+  public getTargetImageData(
+    ...args: Parameters<PixelValueTool['getTargetImageData']>
+  ) {
+    return super.getTargetImageData(...args);
+  }
+}
+
 describe('PixelValueTool transient interactions', () => {
-  let tool: PixelValueTool;
+  let tool: TestPixelValueTool;
   let element: HTMLDivElement;
   let other: HTMLDivElement;
-  let enabled: any;
+  let enabled: ReturnType<typeof createEnabled>;
   let calculate: jest.SpyInstance;
+  let targetId: jest.SpyInstance;
+
+  const createEnabled = () => ({
+    viewport: {
+      id: 'one',
+      element,
+      canvasToWorld: ([x, y]: Types.Point2): Types.Point3 => [x, y, 0],
+      getRenderingEngine: () => ({}),
+    },
+  });
 
   const fire = (el: HTMLElement, type: string, canvas = [10, 20]) =>
     el.dispatchEvent(
@@ -40,7 +70,7 @@ describe('PixelValueTool transient interactions', () => {
     );
   const render = (el = element) =>
     tool.renderAnnotation(
-      { ...enabled, viewport: { ...enabled.viewport, element: el } },
+      { ...enabled, viewport: { ...enabled.viewport, element: el } } as never,
       {} as never
     );
 
@@ -48,23 +78,17 @@ describe('PixelValueTool transient interactions', () => {
     jest.clearAllMocks();
     element = document.createElement('div');
     other = document.createElement('div');
-    enabled = {
-      viewport: {
-        id: 'one',
-        element,
-        canvasToWorld: ([x, y]) => [x, y, 0],
-        getRenderingEngine: () => ({}),
-      },
-    };
+    enabled = createEnabled();
     (getToolGroup as jest.Mock).mockReturnValue({
       viewportsInfo: [{ viewportId: 'one', renderingEngineId: 'engine' }],
     });
     (getEnabledElementByIds as jest.Mock).mockImplementation((id) => ({
       viewport: { element: id === 'one' ? element : other },
     }));
-    tool = new PixelValueTool({ toolGroupId: 'group' });
-    jest.spyOn(tool as any, 'getTargetId').mockReturnValue('imageId:test');
-    jest.spyOn(tool as any, 'getReferencedImageId').mockReturnValue('test');
+    tool = new TestPixelValueTool();
+    tool.toolGroupId = 'group';
+    targetId = jest.spyOn(tool, 'getTargetId').mockReturnValue('imageId:test');
+    jest.spyOn(tool, 'getReferencedImageId').mockReturnValue('test');
     jest.spyOn(tool, 'getLinkedTextBoxStyle').mockReturnValue({} as never);
     calculate = jest
       .spyOn(tool, '_calculateCachedStats')
@@ -215,14 +239,14 @@ describe('PixelValueTool transient interactions', () => {
 
   it('uses the real Probe calculation and suppresses out-of-bounds readings', () => {
     calculate.mockRestore();
-    (tool as any).getTargetId.mockReturnValue('volumeId:test');
-    const read = jest.fn(() => -112);
-    jest.spyOn(tool as any, 'getTargetImageData').mockReturnValue({
+    targetId.mockReturnValue('volumeId:test');
+    const read = jest.fn<number, [Types.Point3]>(() => -112);
+    jest.spyOn(tool, 'getTargetImageData').mockReturnValue({
       dimensions: [5, 5, 1],
       imageData: { worldToIndex: (point) => point },
       metadata: { Modality: 'CT' },
       voxelManager: { getAtIJKPoint: read },
-    });
+    } as never);
     jest.spyOn(tool, 'isSuvScaled').mockReturnValue(false);
     fire(element, Events.MOUSE_MOVE, [1, 1]);
     expect(render()).toBe(true);
@@ -242,13 +266,13 @@ describe('PixelValueTool transient interactions', () => {
 
   it('suppresses global modified events for transient stats but preserves Probe default behavior', () => {
     calculate.mockRestore();
-    (tool as any).getTargetId.mockReturnValue('volumeId:test');
-    jest.spyOn(tool as any, 'getTargetImageData').mockReturnValue({
+    targetId.mockReturnValue('volumeId:test');
+    jest.spyOn(tool, 'getTargetImageData').mockReturnValue({
       dimensions: [5, 5, 1],
       imageData: { worldToIndex: (point) => point },
       metadata: { Modality: 'CT' },
       voxelManager: { getAtIJKPoint: () => 7 },
-    });
+    } as never);
     jest.spyOn(tool, 'isSuvScaled').mockReturnValue(false);
     const modified = jest.fn();
     eventTarget.addEventListener(Events.ANNOTATION_MODIFIED, modified);
@@ -265,7 +289,7 @@ describe('PixelValueTool transient interactions', () => {
           cachedStats: { 'volumeId:test': {} },
         },
       };
-      tool._calculateCachedStats(annotation, {}, enabled);
+      tool._calculateCachedStats(annotation, {}, enabled as never);
       expect(modified).toHaveBeenCalledTimes(1);
       expect(annotation.invalidated).toBe(false);
     } finally {

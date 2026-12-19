@@ -109,7 +109,7 @@ class Cache {
    * @param byteLength - The number of bytes to be cached.
    * @returns {boolean} True if the cache can accommodate the requested size, false otherwise.
    */
-  public isCacheable = (byteLength) => {
+  public isCacheable = (byteLength: number, excludedImageId?: string) => {
     const bytesAvailable = this.getBytesAvailable();
     // Skip the scan of every cached image when the free space is enough.
     if (bytesAvailable >= byteLength) {
@@ -118,7 +118,11 @@ class Cache {
 
     const purgableImageBytes = Array.from(this._imageCache.values()).reduce(
       (total, image) => {
-        if (!image.sharedCacheKey && !this.isImagePinned(image.imageId)) {
+        if (
+          image.imageId !== excludedImageId &&
+          !image.sharedCacheKey &&
+          !this.isImagePinned(image.imageId)
+        ) {
           return total + image.sizeInBytes;
         }
         return total;
@@ -359,12 +363,14 @@ class Cache {
    * going to be stored inside the cache
    * @param volumeImageIds - list of imageIds that correspond to the
    * volume whose numberOfBytes we want to store in the cache.
+   * @param excludedImageId - image being replaced, whose bytes must remain available
    * @returns bytesAvailable or undefined in purging cache
    * does not successfully make enough space for the requested number of bytes
    */
   public decacheIfNecessaryUntilBytesAvailable(
     numBytes: number,
-    volumeImageIds?: string[]
+    volumeImageIds?: string[],
+    excludedImageId?: string
   ): number | undefined {
     let bytesAvailable = this.getBytesAvailable();
 
@@ -375,7 +381,9 @@ class Cache {
 
     const cachedImages = Array.from(this._imageCache.values()).filter(
       (cachedImage) =>
-        !cachedImage.sharedCacheKey && !this.isImagePinned(cachedImage.imageId)
+        cachedImage.imageId !== excludedImageId &&
+        !cachedImage.sharedCacheKey &&
+        !this.isImagePinned(cachedImage.imageId)
     );
 
     // Cache size has been exceeded, create list of images sorted by timeStamp
@@ -488,12 +496,15 @@ class Cache {
     };
 
     // Pinned and volume-owned images cannot contribute space for eviction.
-    if (!this.isCacheable(additionalBytes)) {
+    if (!this.isCacheable(additionalBytes, imageId)) {
       throwCacheSizeExceeded();
     }
 
-    const available =
-      this.decacheIfNecessaryUntilBytesAvailable(additionalBytes);
+    const available = this.decacheIfNecessaryUntilBytesAvailable(
+      additionalBytes,
+      undefined,
+      imageId
+    );
     if (available === undefined || available < additionalBytes) {
       throwCacheSizeExceeded();
     }

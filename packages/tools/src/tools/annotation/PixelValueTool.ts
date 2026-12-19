@@ -1,4 +1,5 @@
 import {
+  cache,
   eventTarget,
   getEnabledElementByIds,
   Enums as CoreEnums,
@@ -10,6 +11,7 @@ import { drawTextBox } from '../../drawingSvg';
 import { getToolGroup } from '../../store/ToolGroupManager';
 import triggerAnnotationRender from '../../utilities/triggerAnnotationRender';
 import getViewportICamera from '../../utilities/getViewportICamera';
+import { measurementSourceForTarget } from '../../utilities/measurementSourceForTarget';
 import type { SVGDrawingHelper } from '../../types';
 import type { ProbeAnnotation } from '../../types/ToolSpecificAnnotationTypes';
 import ProbeTool from './ProbeTool';
@@ -27,9 +29,10 @@ type Cursor = { canvas: Types.Point2; touch: boolean };
  * `configuration.getUnit(imageId, modality, probeUnit)` can select the unit
  * for each image. For legacy Nova parity, return HU only for CT ORIGINAL,
  * non-LOCALIZER images, otherwise SI; return undefined when image type is
- * unavailable to omit the unit. Without the callback, Probe units are used
- * and do not necessarily match the legacy rule. Probe source selection and
- * scaling are reused; this tool does not load or display images.
+ * unavailable to omit the unit. RGB display fallbacks are never labeled HU,
+ * even if the callback returns HU; grayscale DICOM pixels and other callback
+ * results retain their configured units. Probe source selection and scaling
+ * are reused; this tool does not load or display images.
  */
 class PixelValueTool extends ProbeTool {
   static toolName = 'PixelValue';
@@ -216,9 +219,27 @@ class PixelValueTool extends ProbeTool {
           probeUnit: string | undefined
         ) => string | undefined)
       | undefined;
-    const unit = getUnit
+    const source = measurementSourceForTarget(viewport, targetId);
+    let unit = getUnit
       ? getUnit(referencedImageId, Modality, modalityUnit)
       : modalityUnit;
+    const displayedImage = referencedImageId
+      ? cache.getImage(referencedImageId)
+      : undefined;
+    const isRgbFallback =
+      source?.kind !== 'dicom' &&
+      displayedImage?.color === true &&
+      displayedImage.numberOfComponents > 1;
+    const isUnverifiedFallback =
+      targetId.startsWith('imageId:') &&
+      source?.kind !== 'dicom' &&
+      (!displayedImage || isRgbFallback);
+    if (isUnverifiedFallback && unit?.trim().toUpperCase() === 'HU') {
+      // Nova's callback can infer HU from modality/ImageType metadata. RGB
+      // display pixels, or an evicted/unverified displayed image, are not
+      // evidence that the sampled values are calibrated grayscale CT values.
+      unit = undefined;
+    }
     const offset = cursor.touch ? -70 : 12;
     const styleSpecifier = {
       toolGroupId: this.toolGroupId,

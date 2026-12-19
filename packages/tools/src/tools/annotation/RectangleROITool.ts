@@ -899,10 +899,11 @@ class RectangleROITool extends AnnotationTool {
       if (!isHandleOutsideTarget) {
         // Calculate index bounds to iterate over
 
-        const calibrate = measurementROICalibration(dicomSource, image, [
-          continuousIndexHandles[0],
-          continuousIndexHandles[3],
-        ]);
+        const calibrate = measurementROICalibration(
+          dicomSource,
+          image,
+          continuousIndexHandles
+        );
 
         const width = RectangleROITool.calculateLengthInIndex(calibrate, [
           continuousIndexHandles[0],

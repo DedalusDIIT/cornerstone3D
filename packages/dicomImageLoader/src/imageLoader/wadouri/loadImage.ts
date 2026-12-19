@@ -15,6 +15,7 @@ import type {
   DICOMLoaderImageOptions,
 } from '../../types';
 import getPixelData from './getPixelData';
+import { getWordBytes } from './getUncompressedImageFrame';
 import loadFileRequest from './loadFileRequest';
 import parseImageId from './parseImageId';
 import { parseDicom } from './parseDicomWithInflater';
@@ -82,6 +83,109 @@ function sameMeasurementRequest(
   return true;
 }
 
+function imageIdMatchesMeasurementFrame(
+  imageId: string,
+  frameNumber: number,
+  requireFrame: boolean
+) {
+  const withoutFragment = imageId.split('#', 1)[0];
+  const queryStart = withoutFragment.indexOf('?');
+  const path =
+    queryStart < 0 ? withoutFragment : withoutFragment.slice(0, queryStart);
+  const segments = path.split('/');
+  const frames: string[] = [];
+  for (let i = 1; i < segments.length - 1; i++) {
+    if (segments[i].toLowerCase() === 'frames') {
+      frames.push(segments[i + 1]);
+    }
+  }
+  if (queryStart >= 0) {
+    for (const parameter of withoutFragment.slice(queryStart + 1).split('&')) {
+      const equals = parameter.indexOf('=');
+      if (equals < 0) {
+        continue;
+      }
+      const name = parameter.slice(0, equals).toLowerCase();
+      if (['frame', 'framenumber', 'simpleframelist'].includes(name)) {
+        frames.push(parameter.slice(equals + 1));
+      }
+    }
+  }
+  return (
+    (frames.length > 0 || !requireFrame) &&
+    frames.every(
+      (frame) => /^[1-9]\d*$/.test(frame) && Number(frame) === frameNumber
+    )
+  );
+}
+
+function getMeasurementPixelData(dataSet: DataSet, frameIndex: number) {
+  const element = dataSet.elements.x7fe00010 || dataSet.elements.x7fe00008;
+  if (!element || element.encapsulatedPixelData) {
+    return getPixelData(dataSet, frameIndex);
+  }
+
+  const rows = dataSet.uint16('x00280010');
+  const columns = dataSet.uint16('x00280011');
+  const bits = dataSet.uint16('x00280100');
+  const samples =
+    dataSet.string('x00280004') === 'YBR_FULL_422'
+      ? 2
+      : dataSet.uint16('x00280002');
+  const pixelsPerFrame = rows * columns * samples;
+  const startBit = frameIndex * pixelsPerFrame * bits;
+  const endBit = startBit + pixelsPerFrame * bits;
+  const endByte = Math.ceil(endBit / 8);
+  if (
+    !Number.isSafeInteger(endBit) ||
+    !pixelsPerFrame ||
+    ![1, 8, 16, 32].includes(bits) ||
+    endByte > element.length ||
+    element.dataOffset + endByte > dataSet.byteArray.length
+  ) {
+    throw new Error('Requested frame exceeds native Pixel Data length');
+  }
+
+  if (bits === 1 && startBit % 8) {
+    // Native binary frames are packed continuously, not padded per frame.
+    const result = new Uint8Array(pixelsPerFrame);
+    const swapWords =
+      dataSet.string('x00020010') === '1.2.840.10008.1.2.2' &&
+      element.vr !== 'OB';
+    for (let i = 0; i < pixelsPerFrame; i++) {
+      const bit = startBit + i;
+      const byteOffset = Math.floor(bit / 8);
+      const byteIndex = swapWords
+        ? byteOffset + (byteOffset % 2 ? -1 : 1)
+        : byteOffset;
+      if (
+        byteIndex >= element.length ||
+        element.dataOffset + byteIndex >= dataSet.byteArray.length
+      ) {
+        throw new Error('Requested frame exceeds native Pixel Data length');
+      }
+      const byte = dataSet.byteArray[element.dataOffset + byteIndex];
+      result[i] = Math.floor(byte / 2 ** (bit % 8)) % 2;
+    }
+    return result;
+  }
+
+  if (dataSet.string('x00020010') === '1.2.840.10008.1.2.2') {
+    const wordBytes = getWordBytes(element.vr);
+    // The aligned binary path reads the whole element before unpacking.
+    const readEnd =
+      Math.ceil((bits === 1 ? element.length : endByte) / wordBytes) *
+      wordBytes;
+    if (
+      readEnd > element.length ||
+      element.dataOffset + readEnd > dataSet.byteArray.length
+    ) {
+      throw new Error('Requested frame exceeds native Pixel Data length');
+    }
+  }
+  return getPixelData(dataSet, frameIndex);
+}
+
 /**
  * Decode a measurement-only image from caller-owned full Part 10 bytes.
  *
@@ -89,9 +193,10 @@ function sameMeasurementRequest(
  * never consults source metadata or performs a WADO network request. The
  * measurementImageId is a separate Cornerstone cache key, so normal rendering
  * images and their metadata remain untouched. Metadata lives until decache.
- * Use a frame-qualified measurement ID for multiframe measurement resolvers.
+ * Frames after the first require a matching frame-qualified measurement ID.
  * Default-option in-flight loads deduplicate by exact bytes and identity;
  * explicitly configured decodes require their own cache key.
+ * Reduced-resolution decode and caller-owned target buffers are not supported.
  * Decode is not abortable (cancelFn is undefined). Removing an in-flight cache
  * entry releases its metadata and prevents successful admission/reinsertion.
  */
@@ -107,7 +212,7 @@ function loadMeasurementImageFromPart10(
       !measurementImageId ||
       !identity?.sourceImageId ||
       !identity.sopInstanceUID ||
-      !Number.isInteger(identity.frameNumber) ||
+      !Number.isSafeInteger(identity.frameNumber) ||
       identity.frameNumber < 1
     ) {
       throw new Error('Invalid measurement image identity');
@@ -116,6 +221,28 @@ function loadMeasurementImageFromPart10(
       throw new Error(
         'Measurement imageId must be distinct from source imageId'
       );
+    }
+    if (
+      (options.decodeLevel !== undefined && options.decodeLevel !== 0) ||
+      options.targetBuffer !== undefined
+    ) {
+      throw new Error(
+        'Measurement image requires full-resolution decode without a target buffer'
+      );
+    }
+    if (
+      !imageIdMatchesMeasurementFrame(
+        identity.sourceImageId,
+        identity.frameNumber,
+        false
+      ) ||
+      !imageIdMatchesMeasurementFrame(
+        measurementImageId,
+        identity.frameNumber,
+        identity.frameNumber > 1
+      )
+    ) {
+      throw new Error('Requested frame does not match imageId');
     }
     bytes = copyPart10Bytes(part10);
 
@@ -135,11 +262,6 @@ function loadMeasurementImageFromPart10(
       cache.getImage(measurementImageId)
     ) {
       throw new Error('Measurement imageId is already cached');
-    }
-
-    const sourceFrame = parseImageId(identity.sourceImageId).frame;
-    if (sourceFrame !== undefined && sourceFrame !== identity.frameNumber) {
-      throw new Error('Requested frame does not match source imageId');
     }
   } catch (error) {
     return { promise: Promise.reject(error), cancelFn: undefined };
@@ -165,7 +287,10 @@ function loadMeasurementImageFromPart10(
       throw new Error('Requested frame is outside the Part 10 instance');
     }
 
-    const pixelData = getPixelData(dataSet, identity.frameNumber - 1);
+    const pixelData = getMeasurementPixelData(
+      dataSet,
+      identity.frameNumber - 1
+    );
     if (!pixelData?.length) {
       throw new Error(
         'Requested frame has no pixel data in supplied Part 10 bytes'
@@ -198,6 +323,12 @@ function loadMeasurementImageFromPart10(
     image.slope = hasRescale ? (modality.rescaleSlope ?? 1) : undefined;
     image.intercept = hasRescale ? (modality.rescaleIntercept ?? 0) : undefined;
     image.data = dataSet;
+    // Account for the retained Part 10 copy and, if distinct, the parser's
+    // inflated backing buffer as well as the decoded pixel allocation.
+    image.sizeInBytes += bytes.buffer.byteLength;
+    if (dataSet.byteArray.buffer !== bytes.buffer) {
+      image.sizeInBytes += dataSet.byteArray.buffer.byteLength;
+    }
     image.transferSyntaxUID = transferSyntax;
     image.imageQualityStatus = ImageQualityStatus.FULL_RESOLUTION;
     image.loadTimeInMS = Date.now() - start;

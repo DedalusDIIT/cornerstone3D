@@ -2,6 +2,7 @@ import { AnnotationTool, BaseTool, measurementTargetFilters } from '../base';
 import { vec2, vec3 } from 'gl-matrix';
 
 import {
+  cache,
   getEnabledElement,
   VolumeViewport,
   utilities as csUtils,
@@ -77,6 +78,52 @@ const cs3dLogger = cornerstoneUtilities.logger.toolsLog.getLogger(
 
 const { transformWorldToIndex } = csUtils;
 const { createCircleShape } = csUtils.voxelSlab;
+
+function getCirclePlaneBasis(
+  metadata:
+    | {
+        viewPlaneNormal?: Types.Point3 | null;
+        planeRestriction?: {
+          inPlaneVector1?: Types.Point3;
+          inPlaneVector2?: Types.Point3;
+        };
+      }
+    | undefined
+): [Types.Point3, Types.Point3] | undefined {
+  let normal = metadata?.viewPlaneNormal;
+  if (!normal) {
+    const { inPlaneVector1, inPlaneVector2 } = metadata?.planeRestriction ?? {};
+    if (inPlaneVector1 && inPlaneVector2) {
+      const cross = vec3.cross(
+        vec3.create(),
+        inPlaneVector1 as vec3,
+        inPlaneVector2 as vec3
+      );
+      normal = [cross[0], cross[1], cross[2]];
+    }
+  }
+  if (!normal || vec3.squaredLength(normal as vec3) === 0) {
+    return;
+  }
+
+  const unitNormal = vec3.normalize(vec3.create(), normal as vec3);
+  const referenceAxis =
+    Math.abs(unitNormal[0]) < 0.9
+      ? vec3.fromValues(1, 0, 0)
+      : vec3.fromValues(0, 1, 0);
+  const first = vec3.normalize(
+    vec3.create(),
+    vec3.cross(vec3.create(), unitNormal, referenceAxis)
+  );
+  const second = vec3.normalize(
+    vec3.create(),
+    vec3.cross(vec3.create(), unitNormal, first)
+  );
+  return [
+    [first[0], first[1], first[2]],
+    [second[0], second[1], second[2]],
+  ];
+}
 
 /**
  * CircleROITool let you draw annotations that measures the statistics
@@ -934,14 +981,15 @@ class CircleROITool extends AnnotationTool {
     const canvasCoordinates = points.map((p) => viewport.worldToCanvas(p));
     const canvasCenter = canvasCoordinates[0] as Types.Point2;
     const canvasTop = canvasCoordinates[1] as Types.Point2;
-
     const [topLeftCanvas, bottomRightCanvas] = <Array<Types.Point2>>(
       getCanvasCircleCorners([canvasCenter, canvasTop])
     );
-
     const topLeftWorld = viewport.canvasToWorld(topLeftCanvas);
     const bottomRightWorld = viewport.canvasToWorld(bottomRightCanvas);
+
     const { cachedStats } = data;
+    const worldRadius = vec3.distance(points[0], points[1]);
+    const planeBasis = getCirclePlaneBasis(annotation.metadata);
 
     // On an actual change (invalidation) drop every cached target so stale
     // volumes are removed and the (fixed frame of reference) key set is
@@ -984,10 +1032,10 @@ class CircleROITool extends AnnotationTool {
       const { dimensions, imageData, metadata, voxelManager } = image;
 
       const handles = points.map((point) => imageData.worldToIndex(point));
-      const canvasRadius = getCanvasCircleRadius([canvasCenter, canvasTop]);
       const centerIndex = imageData.worldToIndex(
         viewport.canvasToWorld(canvasCenter)
       );
+      const canvasRadius = getCanvasCircleRadius([canvasCenter, canvasTop]);
       const xIndex = imageData.worldToIndex(
         viewport.canvasToWorld([
           canvasCenter[0] + canvasRadius,
@@ -1000,10 +1048,70 @@ class CircleROITool extends AnnotationTool {
           canvasCenter[1] + canvasRadius,
         ])
       );
+      let basisIndices: Types.Point3[] = [];
+      let calibrationHandles = handles.slice(0, 2);
+      const isUltrasound =
+        metadata.Modality === 'US' || dicomSource?.modality === 'US';
+      const hasSpatialRegionCalibration = Boolean(
+        image.calibration?.sequenceOfUltrasoundRegions?.length ||
+          (dicomSource &&
+            cache.getImage(dicomSource.imageId)?.calibration
+              ?.sequenceOfUltrasoundRegions?.length)
+      );
+      const hasKnownCircleExtents =
+        !!planeBasis && hasValidAreaAnnotationDimensions(worldRadius);
+      if (
+        isUltrasound &&
+        hasSpatialRegionCalibration &&
+        !hasKnownCircleExtents
+      ) {
+        // A center and one radius handle cannot prove that the full circle is
+        // inside a spatial region. Fail closed to pixel units when its plane
+        // (and therefore its in-plane extents) is unavailable.
+        calibrationHandles = [[Number.NaN, Number.NaN, Number.NaN]];
+      } else if (isUltrasound && hasKnownCircleExtents) {
+        basisIndices = planeBasis.map((basis): Types.Point3 => {
+          const worldPoint = vec3.scaleAndAdd(
+            vec3.create(),
+            points[0] as vec3,
+            basis as vec3,
+            worldRadius
+          );
+          const index = imageData.worldToIndex([
+            worldPoint[0],
+            worldPoint[1],
+            worldPoint[2],
+          ]);
+          return [index[0], index[1], index[2]];
+        });
+        const calibrationCenter = handles[0];
+        const indexExtents = <Types.Point3>[
+          Math.hypot(
+            basisIndices[0][0] - calibrationCenter[0],
+            basisIndices[1][0] - calibrationCenter[0]
+          ),
+          Math.hypot(
+            basisIndices[0][1] - calibrationCenter[1],
+            basisIndices[1][1] - calibrationCenter[1]
+          ),
+          Math.hypot(
+            basisIndices[0][2] - calibrationCenter[2],
+            basisIndices[1][2] - calibrationCenter[2]
+          ),
+        ];
+        const [i, j, k] = calibrationCenter;
+        const [extentI, extentJ] = indexExtents;
+        calibrationHandles = [
+          [i - extentI, j - extentJ, k],
+          [i - extentI, j + extentJ, k],
+          [i + extentI, j - extentJ, k],
+          [i + extentI, j + extentJ, k],
+        ];
+      }
       const calibrate = measurementROICalibration(
         dicomSource,
         image,
-        handles.slice(0, 2)
+        calibrationHandles
       );
       // Representation is either simplified 2 points or 5 points, so we need to slice the handles to get the correct handles
       const radius = CircleROITool.calculateLengthInIndex(
@@ -1070,12 +1178,11 @@ class CircleROITool extends AnnotationTool {
         statsArray,
       };
 
-      const pos1Index = transformWorldToIndex(imageData, topLeftWorld);
-      const pos2Index = transformWorldToIndex(imageData, bottomRightWorld);
-
       // Check if one of the indexes are inside the volume, this then gives us
       // Some area to do stats over.
 
+      const pos1Index = transformWorldToIndex(imageData, topLeftWorld);
+      const pos2Index = transformWorldToIndex(imageData, bottomRightWorld);
       const isHandleOutsideTarget = !BaseTool.isInsideVolume(dimensions, [
         pos1Index,
         pos2Index,
@@ -1104,7 +1211,6 @@ class CircleROITool extends AnnotationTool {
         // plane, whatever the orientation of that plane. The shared sampler
         // selects the voxels for it, so the selection matches the polyline
         // and rectangle tools, and it does not depend on the display.
-        const worldRadius = vec3.distance(points[0], points[1]);
         const pointsInShape = sampleAreaAnnotationVoxels({
           annotation,
           image,

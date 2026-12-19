@@ -45,6 +45,7 @@ describe('PixelValueTool tool-group and render integration', () => {
   const groupId = 'pixel-value-lifecycle-test';
   const viewportId = 'pixel-value-viewport';
   const engineId = 'pixel-value-engine';
+  const displayedPin = 'pixel-value-rendered-test';
   const identity = {
     archive: 'archive',
     studyInstanceUID: 'study',
@@ -162,6 +163,20 @@ describe('PixelValueTool tool-group and render integration', () => {
     cache.putImageSync(dicomId, source as never);
     cache.pinImage(dicomId, 'pixel-value-test');
     displayed = createDisplayed(source as never);
+    cache.putImageSync(displayedId, {
+      imageId: displayedId,
+      rows: 5,
+      columns: 5,
+      width: 5,
+      height: 5,
+      sizeInBytes: 75,
+      color: true,
+      numberOfComponents: 3,
+      slope: 1,
+      intercept: 0,
+      preScale: { enabled: false, scaled: false },
+    } as never);
+    cache.pinImage(displayedId, displayedPin);
     engine = { id: engineId, renderViewport: jest.fn() };
     viewport = createViewport();
     const enabled = {
@@ -199,6 +214,10 @@ describe('PixelValueTool tool-group and render integration', () => {
     if (cache.getImage(dicomId)) {
       cache.removeImageLoadObject(dicomId, { force: true });
     }
+    cache.unpinImage(displayedId, displayedPin);
+    if (cache.getImage(displayedId)) {
+      cache.removeImageLoadObject(displayedId, { force: true });
+    }
     jest.restoreAllMocks();
   });
 
@@ -213,7 +232,7 @@ describe('PixelValueTool tool-group and render integration', () => {
         expect.anything(),
         expect.any(String),
         '0',
-        ['46 HU'],
+        ['46'],
         [13, 33],
         expect.anything()
       );
@@ -240,7 +259,7 @@ describe('PixelValueTool tool-group and render integration', () => {
         expect.anything(),
         expect.any(String),
         '0',
-        ['46 HU'],
+        ['46'],
         [13, 33],
         expect.anything()
       );
@@ -260,6 +279,69 @@ describe('PixelValueTool tool-group and render integration', () => {
     } finally {
       eventTarget.removeEventListener(Events.ANNOTATION_MODIFIED, modified);
     }
+  });
+
+  it('does not let a unit callback label rendered RGB fallback pixels as HU', () => {
+    tool.configuration.getUnit = jest.fn(() => 'HU');
+
+    move();
+    flush();
+    expect(drawTextBox).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.any(String),
+      '0',
+      ['46'],
+      [13, 33],
+      expect.anything()
+    );
+
+    release = registerMeasurementImageAssociation(viewport as never, {
+      displayed: { imageId: displayedId, identity },
+      dicom: { imageId: dicomId, identity },
+      fullFrame: true,
+    });
+    move();
+    flush();
+    expect(drawTextBox).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.any(String),
+      '0',
+      ['-112 HU'],
+      [13, 33],
+      expect.anything()
+    );
+  });
+
+  it('does not label an evicted, unverified display HU but keeps known DICOM HU', () => {
+    cache.removeImageLoadObject(displayedId, { force: true });
+    tool.configuration.getUnit = jest.fn(() => 'HU');
+
+    move();
+    flush();
+    expect(drawTextBox).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.any(String),
+      '0',
+      ['46'],
+      [13, 33],
+      expect.anything()
+    );
+
+    release = registerMeasurementImageAssociation(viewport as never, {
+      displayed: { imageId: displayedId, identity },
+      dicom: { imageId: dicomId, identity },
+      fullFrame: true,
+    });
+    move();
+    flush();
+    expect(drawTextBox).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.any(String),
+      '0',
+      ['-112 HU'],
+      [13, 33],
+      expect.anything()
+    );
   });
 
   it('documents that destroying an active group does not call tool teardown', () => {
@@ -299,7 +381,7 @@ describe('PixelValueTool tool-group and render integration', () => {
       expect.anything(),
       expect.any(String),
       '0',
-      ['46 HU'],
+      ['46'],
       [13, 33],
       expect.anything()
     );

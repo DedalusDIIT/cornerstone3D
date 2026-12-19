@@ -7,7 +7,7 @@ const log = logging.loaderLog.getLogger('wadouri');
 const EXPLICIT_BIG_ENDIAN = '1.2.840.10008.1.2.2';
 
 /** Bytes per word of the Pixel Data VR; a missing VR is OW, as in dcmjs. */
-function getWordBytes(vr?: string): number {
+export function getWordBytes(vr?: string): number {
   if (vr === 'OB') {
     return 1;
   }

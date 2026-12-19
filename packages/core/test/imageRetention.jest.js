@@ -299,6 +299,47 @@ describe('image retention', () => {
     expect(cache.getCacheSize()).toBe(0);
   });
 
+  it('evicts another image rather than the image being progressively reloaded', async () => {
+    const first = image('hq', 4);
+    cache.pinImage('hq', 'measurement');
+    cache.putImageSync('hq', first);
+    cache.setPartialImage('hq', undefined, true);
+    let resolve;
+    const admission = cache.putImageLoadObject('hq', {
+      promise: new Promise((done) => {
+        resolve = done;
+      }),
+    });
+    cache.unpinImage('hq', 'measurement');
+    cache.putImageSync('other', image('other', 4));
+
+    const final = image('hq', 8);
+    resolve(final);
+    await admission;
+
+    expect(cache.getImage('hq')).toBe(final);
+    expect(cache.getImage('other')).toBeUndefined();
+    expect(cache.getCacheSize()).toBe(8);
+  });
+
+  it('keeps the old image when a progressive reload cannot fit without evicting it', async () => {
+    const first = image('hq', 4);
+    cache.pinImage('hq', 'measurement');
+    cache.putImageSync('hq', first);
+    cache.setPartialImage('hq', undefined, true);
+    cache.putImageSync('other', image('other', 4));
+    cache.pinImage('other', 'other-owner');
+    cache.unpinImage('hq', 'measurement');
+
+    await cache.putImageLoadObject('hq', {
+      promise: Promise.resolve(image('hq', 8)),
+    });
+
+    expect(cache.getImage('hq')).toBe(first);
+    expect(cache.getImage('other')).toBeDefined();
+    expect(cache.getCacheSize()).toBe(8);
+  });
+
   it('does not replace retained pixels with an explicit partial image', () => {
     const retained = image('hq', 4);
     cache.pinImage('hq', 'measurement');

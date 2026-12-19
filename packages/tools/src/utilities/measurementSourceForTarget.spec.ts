@@ -1,17 +1,28 @@
 import vtkImageData from '@kitware/vtk.js/Common/DataModel/ImageData';
-import { cache, Enums, metaData, utilities } from '@cornerstonejs/core';
+import {
+  cache,
+  Enums,
+  eventTarget,
+  metaData,
+  utilities,
+} from '@cornerstonejs/core';
 import type { Types } from '@cornerstonejs/core';
 import ProbeTool from '../tools/annotation/ProbeTool';
 import RectangleROITool from '../tools/annotation/RectangleROITool';
+import { annotationRenderingEngine } from '../stateManagement/annotation/AnnotationRenderingEngine';
 import {
   getCalibratedLengthUnitsAndScale,
   getCalibratedProbeUnitsAndValue,
 } from './getCalibratedUnits';
 import {
+  getViewportMeasurementStats,
+  getViewportMeasurementStatsData,
   measurementSourceForTarget,
+  measurementROICalibration,
   measurementValue,
   measurementVoxelManager,
   registerMeasurementImageAssociation,
+  setViewportMeasurementStats,
 } from './measurementSourceForTarget';
 
 const displayedId = 'displayed:ultrasound-measurement';
@@ -144,12 +155,16 @@ function createFixture(
     }),
   };
   const viewport = {
+    id: 'viewport:ultrasound-measurement',
     element: document.createElement('div'),
     getCurrentImageId: () => displayedId,
     getCurrentImageIdIndex: () => 0,
     getImageIds: () => [displayedId],
     hasImageURI: () => true,
     getImageData: () => displayed,
+    getViewReferenceId: () => targetId,
+    worldToCanvas: ([x, y]: Types.Point3) => [x, y],
+    canvasToWorld: ([x, y]: Types.Point2) => [x, y, 0],
   };
   const unregister = registerMeasurementImageAssociation(
     viewport as unknown as Types.IViewport,
@@ -201,6 +216,167 @@ function probeAt(
 }
 
 describe('measurementSourceForTarget ultrasound full-frame source', () => {
+  it('isolates viewport stats and refreshes on association and cache lifecycle changes', () => {
+    const renderSpy = jest
+      .spyOn(annotationRenderingEngine, 'renderViewport')
+      .mockImplementation(() => {});
+    const fixture = createFixture();
+    const viewportA = fixture.viewport as unknown as Types.IViewport;
+    const viewportB = {
+      ...fixture.viewport,
+      id: 'viewport:ultrasound-measurement-b',
+      element: document.createElement('div'),
+    } as unknown as Types.IViewport;
+    const annotation = {
+      data: { cachedStats: { [targetId]: { value: 'persisted' } } },
+    };
+    let unregisterB: (() => void) | undefined;
+
+    try {
+      renderSpy.mockClear();
+      unregisterB = registerMeasurementImageAssociation(viewportB, {
+        fullFrame: true,
+        displayed: { imageId: displayedId, identity },
+        dicom: { imageId: measurementId, identity },
+      });
+      expect(renderSpy).toHaveBeenCalledWith(viewportB.element);
+
+      setViewportMeasurementStats(annotation, viewportA, targetId, {
+        value: 'viewport-a',
+      });
+      setViewportMeasurementStats(annotation, viewportB, targetId, {
+        value: 'viewport-b',
+      });
+      expect(
+        getViewportMeasurementStats(annotation, viewportA, targetId)
+      ).toEqual({ value: 'viewport-a' });
+      expect(
+        getViewportMeasurementStats(annotation, viewportB, targetId)
+      ).toEqual({ value: 'viewport-b' });
+      expect(
+        getViewportMeasurementStatsData(annotation, viewportA, [targetId])
+          .cachedStats[targetId]
+      ).toEqual({ value: 'viewport-a' });
+      expect(Object.keys(annotation.data.cachedStats)).toEqual([targetId]);
+      expect(annotation.data.cachedStats[targetId]).toEqual({
+        value: 'viewport-b',
+      });
+
+      renderSpy.mockClear();
+      eventTarget.dispatchEvent(
+        new CustomEvent(Enums.Events.IMAGE_CACHE_IMAGE_REMOVED, {
+          detail: { imageId: measurementId },
+        })
+      );
+      expect(renderSpy).toHaveBeenCalledWith(viewportA.element);
+      expect(renderSpy).toHaveBeenCalledWith(viewportB.element);
+      expect(
+        getViewportMeasurementStats(annotation, viewportA, targetId)
+      ).toBeUndefined();
+      expect(
+        getViewportMeasurementStats(annotation, viewportB, targetId)
+      ).toBeUndefined();
+
+      renderSpy.mockClear();
+      unregisterB();
+      unregisterB = undefined;
+      expect(renderSpy).toHaveBeenCalledWith(viewportB.element);
+      expect(
+        getViewportMeasurementStats(annotation, viewportB, targetId)
+      ).toBeUndefined();
+    } finally {
+      unregisterB?.();
+      fixture.cleanup();
+      renderSpy.mockRestore();
+    }
+  });
+
+  it('uses spatial region calibration only when all rectangle corners fit', () => {
+    const region = {
+      regionLocationMinX0: 0.2,
+      regionLocationMaxX1: 0.8,
+      regionLocationMinY0: 0.2,
+      regionLocationMaxY1: 0.8,
+      regionDataType: 1,
+      physicalUnitsXDirection: 3,
+      physicalUnitsYDirection: 3,
+      physicalDeltaX: 0.1,
+      physicalDeltaY: 0.2,
+    };
+    const fixture = createFixture({
+      sourceCalibration: { sequenceOfUltrasoundRegions: [region] },
+      displayCalibration: { sequenceOfUltrasoundRegions: [] },
+    });
+    try {
+      const source = measurementSourceForTarget(
+        fixture.viewport as unknown as Types.IViewport,
+        targetId
+      );
+      if (!source) {
+        throw new Error('DICOM ultrasound source was not resolved');
+      }
+
+      // These are opposite corners and both lie in the region. The remaining
+      // two corners of this rotated rectangle lie outside it.
+      const corners: Types.Point3[] = [
+        [0.21, 0.21, 0],
+        [0.9101219, 0.5, 0],
+        [0.0898781, 0.5, 0],
+        [0.79, 0.79, 0],
+      ];
+      const legacyPair = measurementROICalibration(
+        source,
+        fixture.displayed as unknown as Types.IImageData,
+        [corners[0], corners[3]]
+      );
+      expect(legacyPair).toMatchObject({
+        unit: 'mm',
+        areaUnit: 'mm²',
+        isSpatialUltrasound: true,
+      });
+
+      const allCorners = measurementROICalibration(
+        source,
+        fixture.displayed as unknown as Types.IImageData,
+        corners
+      );
+      expect(allCorners).toMatchObject({
+        unit: 'px',
+        areaUnit: 'px²',
+        scale: 1,
+        scaleY: 1,
+      });
+
+      const rectangleTool = new RectangleROITool();
+      rectangleTool.getTargetImageData = () =>
+        fixture.displayed as unknown as Types.IImageData;
+      rectangleTool.configuration.statsCalculator = {
+        statsCallback: jest.fn(),
+        getStatistics: () => ({
+          mean: { value: 1 },
+          min: { value: 1 },
+          max: { value: 1 },
+          stdDev: { value: 0 },
+          array: [],
+        }),
+      };
+      const annotation = {
+        data: {
+          cachedStats: { [targetId]: {} },
+          handles: { points: corners },
+        },
+        invalidated: false,
+        metadata: { viewPlaneNormal: [0, 0, 1] },
+      };
+      rectangleTool._calculateCachedStats(annotation, [0, 0, 1], [0, 1, 0], {
+        viewport: fixture.viewport,
+      } as never);
+      expect(annotation.data.cachedStats[targetId].areaUnit).toBe('px²');
+    } finally {
+      fixture.cleanup();
+    }
+  });
+
   it('uses grayscale DICOM pixels while preserving displayed ROI calibration', () => {
     const displayedCalibration = {
       sequenceOfUltrasoundRegions: [
@@ -251,10 +427,10 @@ describe('measurementSourceForTarget ultrasound full-frame source', () => {
         ]
       );
       expect(roiCalibration).toMatchObject({
-        unit: 'cm US Region',
-        areaUnit: 'cm² US Region',
-        scale: 4,
-        scaleY: 2,
+        unit: 'mm',
+        areaUnit: 'mm²',
+        scale: 0.4,
+        scaleY: 0.2,
       });
 
       const tool = new RectangleROITool();
@@ -285,10 +461,10 @@ describe('measurementSourceForTarget ultrasound full-frame source', () => {
         mean: 25,
         min: 10,
         max: 40,
-        areaUnit: 'cm² US Region',
+        areaUnit: 'mm²',
         Modality: 'US',
       });
-      expect(annotation.data.cachedStats[targetId].area).toBeCloseTo(0.125);
+      expect(annotation.data.cachedStats[targetId].area).toBeCloseTo(12.5);
       expect(fixture.viewport.getCurrentImageId()).toBe(displayedId);
       expect(fixture.viewport.getImageData()).toBe(fixture.displayed);
     } finally {

@@ -19,9 +19,7 @@ const cachePins: Array<[string, string]> = [];
 
 function getFixtureBytes(): Uint8Array {
   return new Uint8Array(
-    fs.readFileSync(
-      path.resolve(__dirname, '../../testImages', TEST_FILE)
-    )
+    fs.readFileSync(path.resolve(__dirname, '../../testImages', TEST_FILE))
   );
 }
 
@@ -99,7 +97,9 @@ describe('loadMeasurementImageFromPart10', () => {
       {}
     );
     expect(image.imageId).toBe(measurementImageId);
-    expect((image as DICOMLoaderIImage).data.string('x00080018')).toBe(identity.sopInstanceUID);
+    expect((image as DICOMLoaderIImage).data.string('x00080018')).toBe(
+      identity.sopInstanceUID
+    );
     expect(cache.getImage(measurementImageId)).toBe(image);
     expect(cache.isImagePinned(measurementImageId)).toBe(true);
   });
@@ -157,12 +157,11 @@ describe('loadMeasurementImageFromPart10', () => {
   it('rejects a frame outside the Part 10 instance and a mismatched frame imageId', async () => {
     const bytes = getFixtureBytes();
     const invalidFrame = request(
-      'measurement:invalid-frame',
+      'measurement:invalid-frame?frame=2',
       bytes,
       2,
       sourceImageId.replace(/\/frames\/1$/, '/frames/2')
     );
-    cacheIds.push('measurement:invalid-frame');
     await expect(invalidFrame.promise).rejects.toThrow(/outside/i);
 
     const mismatchedImageId = request(
@@ -174,6 +173,209 @@ describe('loadMeasurementImageFromPart10', () => {
     cacheIds.push('measurement:mismatched-frame');
     await expect(mismatchedImageId.promise).rejects.toThrow(/does not match/i);
     expect(createImage).not.toHaveBeenCalled();
+  });
+
+  it('checks a recognizable measurement imageId frame without interpreting opaque IDs', async () => {
+    const bytes = getFixtureBytes();
+    for (const id of [
+      'measurement:isolated?frame=2',
+      'measurement:isolated/frames/2',
+      'measurement:isolated?FRAME=2',
+      'measurement:isolated?frame=1&frameNumber=2',
+      'measurement:isolated?simpleFrameList=1,2',
+      'measurement:isolated?frame=',
+      'measurement:isolated/frames/',
+      'measurement:isolated/frames/?frame=1',
+    ]) {
+      await expect(request(id, bytes).promise).rejects.toThrow(
+        /does not match imageId/i
+      );
+      expect(cache.getImageLoadObject(id)).toBeUndefined();
+    }
+    mockDecodedImage();
+    await expect(
+      request('measurement:opaque-notframe=2', bytes).promise
+    ).resolves.toBeDefined();
+  });
+
+  it('requires a frame qualifier for subsequent frames before caching', async () => {
+    const id = 'measurement:opaque';
+    const loadObject = request(
+      id,
+      getFixtureBytes(),
+      2,
+      sourceImageId.replace('/frames/1', '/frames/2')
+    );
+    expect(cache.getImageLoadObject(id)).toBeUndefined();
+    await expect(loadObject.promise).rejects.toThrow(/does not match imageId/i);
+    expect(createImage).not.toHaveBeenCalled();
+  });
+
+  it('rejects explicit mismatched or empty source frame qualifiers before caching', async () => {
+    for (const [index, source] of [
+      'wadors:opaque?frame=1',
+      'wadors:opaque?frame=',
+      'wadors:opaque/frames/',
+    ].entries()) {
+      const id = `measurement:qualified-${index}?frame=2`;
+      const loadObject = request(id, getFixtureBytes(), 2, source);
+      expect(cache.getImageLoadObject(id)).toBeUndefined();
+      await expect(loadObject.promise).rejects.toThrow(
+        /does not match imageId/i
+      );
+    }
+    expect(createImage).not.toHaveBeenCalled();
+  });
+
+  it('rejects reduced decoding and target buffers but permits explicit full resolution', async () => {
+    const bytes = getFixtureBytes();
+    const identity = getIdentity(bytes);
+    const targetBuffer = {
+      type: 'Uint8Array' as const,
+      arrayBuffer: new ArrayBuffer(4),
+      length: 4,
+      offset: 0,
+    };
+    for (const options of [{ decodeLevel: 1 }, { targetBuffer }]) {
+      await expect(
+        loadMeasurementImageFromPart10(
+          measurementImageId,
+          bytes,
+          identity,
+          options
+        ).promise
+      ).rejects.toThrow(/full-resolution/i);
+    }
+    expect(createImage).not.toHaveBeenCalled();
+    expect(cache.getImageLoadObject(measurementImageId)).toBeUndefined();
+    mockDecodedImage();
+    cacheIds.push(measurementImageId);
+    await expect(
+      loadMeasurementImageFromPart10(measurementImageId, bytes, identity, {
+        decodeLevel: 0,
+      }).promise
+    ).resolves.toBeDefined();
+  });
+
+  it('rejects a native frame extending beyond Pixel Data even when later bytes exist', async () => {
+    const bytes = getFixtureBytes();
+    const dataSet = dicomParser.parseDicom(bytes);
+    const pixel = dataSet.elements.x7fe00010;
+    const truncated = Buffer.from(bytes.slice(0, bytes.length - 2));
+    truncated.writeUInt32LE(pixel.length - 2, pixel.dataOffset - 4);
+    const trailingElement = Buffer.from([
+      0x01, 0x80, 0x10, 0x00, 0x4f, 0x42, 0, 0, 4, 0, 0, 0, 1, 2, 3, 4,
+    ]);
+    const malformed = new Uint8Array(
+      Buffer.concat([truncated, trailingElement])
+    );
+
+    await expect(
+      request('measurement:short-pixels', malformed).promise
+    ).rejects.toThrow(/native Pixel Data length/i);
+    expect(createImage).not.toHaveBeenCalled();
+  });
+
+  it('extracts a non-byte-aligned binary frame with an opaque source ID', async () => {
+    const original = getFixtureBytes();
+    const dataSet = dicomParser.parseDicom(original);
+    const prefix = Buffer.from(
+      original.slice(0, dataSet.elements.x7fe00010.dataOffset - 12)
+    );
+    for (const [tag, value] of [
+      ['x00280010', 1],
+      ['x00280011', 3],
+      ['x00280100', 1],
+    ] as const) {
+      prefix.writeUInt16LE(value, dataSet.elements[tag].dataOffset);
+    }
+    const frameCount = Buffer.from([
+      0x28, 0, 8, 0, 0x49, 0x53, 2, 0, 0x32, 0x20,
+    ]);
+    const pixel = Buffer.from([
+      0xe0, 0x7f, 0x10, 0, 0x4f, 0x57, 0, 0, 2, 0, 0, 0, 0x2d, 0,
+    ]);
+    const bytes = new Uint8Array(Buffer.concat([prefix, frameCount, pixel]));
+    mockDecodedImage();
+    await request(
+      'measurement:binary?frame=2',
+      bytes,
+      2,
+      'wadors:opaque-source'
+    ).promise;
+    expect(createImage).toHaveBeenCalledWith(
+      'measurement:binary?frame=2',
+      new Uint8Array([1, 0, 1]),
+      '1.2.840.10008.1.2.1',
+      {}
+    );
+  });
+
+  it.each([
+    [8, 1],
+    [1, 3],
+  ])(
+    'rejects big-endian %i-bit data when a word-aligned read exceeds Pixel Data',
+    async (bits, length) => {
+      const original = new Uint8Array(
+        fs.readFileSync(
+          path.resolve(
+            __dirname,
+            '../../testImages',
+            'CTImage.dcm_BigEndianExplicitTransferSyntax_1.2.840.10008.1.2.2.dcm'
+          )
+        )
+      );
+      const dataSet = dicomParser.parseDicom(original);
+      const pixel = dataSet.elements.x7fe00010;
+      const truncated = Buffer.from(
+        original.slice(0, pixel.dataOffset + length)
+      );
+      for (const [tag, value] of [
+        ['x00280010', 1],
+        ['x00280011', 1],
+        ['x00280100', bits],
+      ] as const) {
+        truncated.writeUInt16BE(value, dataSet.elements[tag].dataOffset);
+      }
+      truncated.write('OW', pixel.dataOffset - 8, 2, 'ascii');
+      truncated.writeUInt32BE(length, pixel.dataOffset - 4);
+      const trailing = Buffer.from([
+        0x80, 0x01, 0, 0x10, 0x4f, 0x42, 0, 0, 0, 0, 0, 4, 1, 2, 3, 4,
+      ]);
+      const bytes = new Uint8Array(Buffer.concat([truncated, trailing]));
+
+      await expect(
+        request(`measurement:big-endian-${bits}`, bytes).promise
+      ).rejects.toThrow(/native Pixel Data length/i);
+      expect(createImage).not.toHaveBeenCalled();
+    }
+  );
+
+  it('accounts for retained dataset bytes in cache admission and releases them on eviction', async () => {
+    const bytes = getFixtureBytes();
+    const before = cache.getCacheSize();
+    mockDecodedImage();
+    const image = await request(measurementImageId, bytes).promise;
+    expect(image.sizeInBytes).toBe(4 + bytes.byteLength);
+    expect(cache.getCacheSize()).toBe(before + image.sizeInBytes);
+    cache.removeImageLoadObject(measurementImageId);
+    expect(cache.getCacheSize()).toBe(before);
+  });
+
+  it('rejects admission when only the decoded pixels fit in the cache', async () => {
+    const maxSize = cache.getMaxCacheSize();
+    const bytes = getFixtureBytes();
+    mockDecodedImage();
+    cache.setMaxCacheSize(bytes.byteLength + 3);
+    try {
+      await expect(request(measurementImageId, bytes).promise).rejects.toThrow(
+        /cache admission failed/i
+      );
+      expect(cache.getImage(measurementImageId)).toBeUndefined();
+    } finally {
+      cache.setMaxCacheSize(maxSize);
+    }
   });
 
   it('rejects when SOP identity differs from the supplied Part 10 instance', async () => {
@@ -227,12 +429,14 @@ describe('loadMeasurementImageFromPart10', () => {
 
     expect(duplicate).toBe(first);
     await expect(conflicting.promise).rejects.toThrow(/different data/i);
-    await expect(loadMeasurementImageFromPart10(
-      'measurement:dedupe',
-      bytes,
-      getIdentity(bytes),
-      { preScale: { enabled: false } }
-    ).promise).rejects.toThrow(/different data/i);
+    await expect(
+      loadMeasurementImageFromPart10(
+        'measurement:dedupe',
+        bytes,
+        getIdentity(bytes),
+        { preScale: { enabled: false } }
+      ).promise
+    ).rejects.toThrow(/different data/i);
     expect(createImage).toHaveBeenCalledTimes(1);
 
     finishDecode!({
@@ -262,16 +466,20 @@ describe('loadMeasurementImageFromPart10', () => {
     await expect(loadObject.promise).rejects.toThrow('decoder failed');
     expect(noNetworkFallback).not.toHaveBeenCalled();
     expect(cache.getImage(measurementImageId)).toBeUndefined();
-    expect(metaData.get('imagePixelModule', measurementImageId)).toBeUndefined();
+    expect(
+      metaData.get('imagePixelModule', measurementImageId)
+    ).toBeUndefined();
   });
 
   it('surfaces cache registration rejection without hiding it', async () => {
     mockDecodedImage();
-    jest.spyOn(cache, 'putImageLoadObject').mockRejectedValue(
-      new Error('registration failed')
-    );
+    jest
+      .spyOn(cache, 'putImageLoadObject')
+      .mockRejectedValue(new Error('registration failed'));
     await expect(request().promise).rejects.toThrow('registration failed');
-    expect(metaData.get('imagePixelModule', measurementImageId)).toBeUndefined();
+    expect(
+      metaData.get('imagePixelModule', measurementImageId)
+    ).toBeUndefined();
   });
 
   it('rejects admission when no bytes are available and all resident images are pinned', async () => {
@@ -284,9 +492,13 @@ describe('loadMeasurementImageFromPart10', () => {
     cachePins.push([residentId, 'resident']);
     cache.setMaxCacheSize(cache.getCacheSize());
     try {
-      await expect(request().promise).rejects.toThrow(/cache admission failed/i);
+      await expect(request().promise).rejects.toThrow(
+        /cache admission failed/i
+      );
       expect(cache.getImage(measurementImageId)).toBeUndefined();
-      expect(metaData.get('imagePixelModule', measurementImageId)).toBeUndefined();
+      expect(
+        metaData.get('imagePixelModule', measurementImageId)
+      ).toBeUndefined();
       expect(cache.getImage(residentId)).toBe(resident);
       expect(metaData.get('imagePixelModule', residentId)).toBeDefined();
     } finally {
@@ -297,12 +509,17 @@ describe('loadMeasurementImageFromPart10', () => {
   it('does not reinsert an in-flight image removed from the cache', async () => {
     let finishDecode: (image: unknown) => void;
     (createImage as jest.Mock).mockImplementation(
-      () => new Promise((resolve) => { finishDecode = resolve; })
+      () =>
+        new Promise((resolve) => {
+          finishDecode = resolve;
+        })
     );
     const loadObject = request();
     expect(loadObject.cancelFn).toBeUndefined();
     cache.removeImageLoadObject(measurementImageId);
-    expect(metaData.get('imagePixelModule', measurementImageId)).toBeUndefined();
+    expect(
+      metaData.get('imagePixelModule', measurementImageId)
+    ).toBeUndefined();
     finishDecode!({ sizeInBytes: 4, getPixelData: () => new Uint8Array(4) });
     await expect(loadObject.promise).rejects.toThrow(/cache admission failed/i);
     expect(cache.getImage(measurementImageId)).toBeUndefined();

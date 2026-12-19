@@ -307,6 +307,17 @@ describe('measurementSourceForTarget ultrasound full-frame source', () => {
       setViewportMeasurementStats(annotation, viewportA, offscreenTargetId, {
         value: 'offscreen-stats',
       });
+      const exportData = getViewportMeasurementStatsData(
+        annotation,
+        viewportA,
+        [targetId]
+      );
+      expect(exportData.cachedStats).toEqual({
+        [targetId]: { value: 'viewport-a' },
+      });
+      expect(annotation.data.cachedStats[targetId]).toEqual({
+        value: 'viewport-b',
+      });
 
       renderSpy.mockClear();
       eventTarget.dispatchEvent(

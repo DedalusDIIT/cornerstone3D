@@ -134,9 +134,6 @@ function getImagePixelModule(dataSet: DataSet): Types.ImagePixelModuleMetadata {
     redPaletteColorLookupTableDescriptor: [],
     greenPaletteColorLookupTableDescriptor: [],
     bluePaletteColorLookupTableDescriptor: [],
-    redPaletteColorLookupTableData: [],
-    greenPaletteColorLookupTableData: [],
-    bluePaletteColorLookupTableData: [],
   } as Types.ImagePixelModuleMetadata;
 
   populateSmallestLargestPixelValues(dataSet, imagePixelModule);

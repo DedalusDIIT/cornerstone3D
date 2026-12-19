@@ -118,6 +118,28 @@ Verify the installed dependency tree contains only one copy of
 `@cornerstonejs/core` for these packages. Version constraints alone cannot
 guarantee the identity of an aliased package.
 
+Measurement statistics are isolated by viewport and measurement-source revision.
+Complete imported SR statistics remain usable until the viewport's source changes.
+The legacy `annotation.data.cachedStats` shape is preserved, but represents the last
+calculated viewport. A viewport-specific export must select its data explicitly:
+
+```ts
+const targetId = `imageId:${viewport.getCurrentImageId()}`;
+const data = tools.utilities.getViewportMeasurementStatsData(
+  annotation,
+  viewport,
+  [targetId]
+);
+if (annotation.invalidated || !data.cachedStats[targetId]) {
+  throw new Error('Calculate current viewport measurement statistics before export');
+}
+const exportAnnotation = { ...annotation, data };
+```
+
+Pass that snapshot, not the shared annotation, to the exporter. Source registration,
+release and cache removal invalidate stale entries; the selector omits missing or
+stale statistics rather than returning another viewport's values.
+
 Two scripts are provided for linking a local CS3D build into an OHIF checkout
 so you can iterate without publishing:
 

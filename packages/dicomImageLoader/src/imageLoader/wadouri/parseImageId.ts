@@ -25,7 +25,11 @@ function parseImageId(imageId: string): CornerstoneImageUrl {
   // Identify and parse the frame index
   const framePatterns = [
     { pattern: 'frame=', offset: 'frame='.length },
-    { pattern: 'frames/', offset: 'frames/'.length },
+    // A DICOMweb /frames/N resource path is part of the URL itself, not a
+    // WADO-URI frame qualifier to strip off.
+    ...(scheme === 'dicomweb'
+      ? []
+      : [{ pattern: 'frames/', offset: 'frames/'.length }]),
     { pattern: 'simpleFrameList=', offset: 'simpleFrameList='.length },
     { pattern: 'frameNumber=', offset: 'frameNumber='.length },
   ];

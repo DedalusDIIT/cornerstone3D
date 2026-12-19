@@ -72,6 +72,7 @@ import pickIntensityPointInSlab, {
 } from './pickIntensityPointInSlab';
 import resolveMeasurementSource from './resolveMeasurementSource';
 import {
+  getViewportMeasurementStatsData,
   measurementSourceForTarget,
   registerMeasurementImageAssociation,
 } from './measurementSourceForTarget';
@@ -145,6 +146,7 @@ export {
   pickIntensityPointInSlab,
   getSlabIntensityPickContext,
   resolveMeasurementSource,
+  getViewportMeasurementStatsData,
   measurementSourceForTarget,
   registerMeasurementImageAssociation,
 };

@@ -126,7 +126,7 @@ describe('PixelValueTool transient interactions', () => {
       expect.anything(),
       expect.any(String),
       '0',
-      ['42.123 HU'],
+      ['42.123'],
       [22, 52],
       expect.anything()
     );
@@ -147,7 +147,7 @@ describe('PixelValueTool transient interactions', () => {
       expect.anything(),
       expect.any(String),
       '0',
-      ['42.123 HU'],
+      ['42.123'],
       [-60, -30],
       expect.anything()
     );

@@ -192,7 +192,8 @@ export function getViewportMeasurementStats(
 
   const publicStats = annotation.data?.cachedStats?.[targetId];
   const owner = publicStatsOwners.get(annotation)?.get(targetId);
-  const canAdoptUnownedStats = !targetId.startsWith('imageId:');
+  const canAdoptUnownedStats =
+    !targetId.startsWith('imageId:') || revision === 0;
   if (
     publicStats !== undefined &&
     ((owner && owner.viewport === viewport && owner.revision === revision) ||
@@ -237,6 +238,10 @@ export function invalidateViewportMeasurementStats(annotation: object): void {
   publicStatsOwners.delete(annotation);
 }
 
+/**
+ * Selects only the requested viewport's current statistics for rendering or
+ * export. Missing entries must be calculated before exporting.
+ */
 export function getViewportMeasurementStatsData<
   TData extends { cachedStats?: Record<string, unknown> },
 >(
@@ -244,7 +249,7 @@ export function getViewportMeasurementStatsData<
   viewport: Types.IViewport,
   targetIds: string[]
 ): TData {
-  const cachedStats = { ...(annotation.data.cachedStats ?? {}) };
+  const cachedStats: Record<string, unknown> = {};
   for (const targetId of targetIds) {
     const stats = getViewportMeasurementStats(annotation, viewport, targetId);
     if (stats === undefined) {

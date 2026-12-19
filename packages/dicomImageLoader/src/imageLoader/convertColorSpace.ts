@@ -7,23 +7,23 @@ import {
   convertPaletteColor,
 } from './colorSpaceConverters/index';
 
-async function convertRGB(imageFrame, colorBuffer, useRGBA) {
+function convertRGB(imageFrame, colorBuffer, useRGBA) {
   if (imageFrame.planarConfiguration === 0) {
-    await convertRGBColorByPixel(imageFrame.pixelData, colorBuffer, useRGBA);
+    convertRGBColorByPixel(imageFrame.pixelData, colorBuffer, useRGBA);
   } else {
-    await convertRGBColorByPlane(imageFrame.pixelData, colorBuffer, useRGBA);
+    convertRGBColorByPlane(imageFrame.pixelData, colorBuffer, useRGBA);
   }
 }
 
-async function convertYBRFull(imageFrame, colorBuffer, useRGBA) {
+function convertYBRFull(imageFrame, colorBuffer, useRGBA) {
   if (imageFrame.planarConfiguration === 0) {
-    await convertYBRFullByPixel(imageFrame.pixelData, colorBuffer, useRGBA);
+    convertYBRFullByPixel(imageFrame.pixelData, colorBuffer, useRGBA);
   } else {
-    await convertYBRFullByPlane(imageFrame.pixelData, colorBuffer, useRGBA);
+    convertYBRFullByPlane(imageFrame.pixelData, colorBuffer, useRGBA);
   }
 }
 
-export default async function convertColorSpace(imageFrame, colorBuffer, useRGBA) {
+export default function convertColorSpace(imageFrame, colorBuffer, useRGBA) {
   const { photometricInterpretation: pmi } = imageFrame;
   // convert based on the photometric interpretation
   if (imageFrame.photometricInterpretation === 'RGB') {
@@ -41,9 +41,9 @@ export default async function convertColorSpace(imageFrame, colorBuffer, useRGBA
   } else if (imageFrame.photometricInterpretation === 'PALETTE COLOR') {
     convertPaletteColor(imageFrame, colorBuffer, useRGBA);
   } else if (imageFrame.photometricInterpretation === 'YBR_FULL_422') {
-    await convertYBRFull422ByPixel(imageFrame.pixelData, colorBuffer, useRGBA);
+    convertYBRFull422ByPixel(imageFrame.pixelData, colorBuffer, useRGBA);
   } else if (imageFrame.photometricInterpretation === 'YBR_FULL') {
-    await convertYBRFull(imageFrame, colorBuffer, useRGBA);
+    convertYBRFull(imageFrame, colorBuffer, useRGBA);
   } else {
     // TODO - handle YBR_PARTIAL and 420 colour spaces
     throw new Error(

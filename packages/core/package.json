@@ -1,6 +1,6 @@
 {
   "name": "@dedalusdiit/cornerstone3d-core",
-  "version": "5.29.5-ded2",
+  "version": "5.29.5-ded2.0.1",
   "description": "Cornerstone3D Core",
   "module": "./dist/esm/index.js",
   "types": "./dist/esm/index.d.ts",

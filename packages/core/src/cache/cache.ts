@@ -173,11 +173,18 @@ class Cache {
     }
 
     let owners = this._imagePinOwners.get(imageId);
+    const wasPinned = !!owners?.size;
     if (!owners) {
       owners = new Set<string>();
       this._imagePinOwners.set(imageId, owners);
     }
     owners.add(owner);
+    if (!wasPinned) {
+      triggerEvent(eventTarget, Events.IMAGE_CACHE_IMAGE_PIN_CHANGED, {
+        imageId,
+        pinned: true,
+      });
+    }
   }
 
   /** Releases one owner's pin, without affecting other owners. */
@@ -187,9 +194,12 @@ class Cache {
     }
 
     const owners = this._imagePinOwners.get(imageId);
-    owners?.delete(owner);
-    if (owners?.size === 0) {
+    if (owners?.delete(owner) && owners.size === 0) {
       this._imagePinOwners.delete(imageId);
+      triggerEvent(eventTarget, Events.IMAGE_CACHE_IMAGE_PIN_CHANGED, {
+        imageId,
+        pinned: false,
+      });
     }
   }
 
@@ -239,9 +249,11 @@ class Cache {
       imageLoadObject.cancelFn();
     }
 
-    if (imageLoadObject?.decache) {
-      imageLoadObject.decache();
+    const imageCleanupOwner = cachedImage.imageCleanupOwner;
+    if (imageLoadObject !== imageCleanupOwner) {
+      imageLoadObject?.decache?.();
     }
+    imageCleanupOwner?.decache?.();
 
     this._imageCache.delete(imageId);
     this._imagePinOwners.delete(imageId);
@@ -512,6 +524,18 @@ class Cache {
       return;
     }
 
+    const imageCleanupOwner = cachedImage.imageLoadObject?.decache
+      ? cachedImage.imageLoadObject
+      : cachedImage.image === image
+        ? cachedImage.imageCleanupOwner
+        : cachedImage.imageLoadObject;
+    if (
+      cachedImage.imageCleanupOwner &&
+      cachedImage.imageCleanupOwner !== imageCleanupOwner
+    ) {
+      cachedImage.imageCleanupOwner.decache?.();
+    }
+    cachedImage.imageCleanupOwner = imageCleanupOwner;
     cachedImage.loaded = true;
 
     cachedImage.image = image;
@@ -635,6 +659,10 @@ class Cache {
   ): void {
     if (this._imageCache.get(imageId) === cachedImage) {
       if (cachedImage.image && cachedImage.sizeInBytes > 0) {
+        const cleanupOwner = cachedImage.imageLoadObject;
+        if (cleanupOwner !== cachedImage.imageCleanupOwner) {
+          cleanupOwner?.decache?.();
+        }
         cachedImage.imageLoadObject = null;
         return;
       }
@@ -1312,6 +1340,14 @@ class Cache {
       partialImage !== cachedImage.image
     ) {
       throw new Error('Cannot replace a retained image with a partial image.');
+    }
+    if (partialImage && partialImage !== cachedImage.image) {
+      const cleanupOwner = cachedImage.imageCleanupOwner;
+      cleanupOwner?.decache?.();
+      cachedImage.imageCleanupOwner = undefined;
+      if (cachedImage.imageLoadObject === cleanupOwner) {
+        cachedImage.imageLoadObject = null;
+      }
     }
     if (partialImage) {
       this._imageGeneration++;

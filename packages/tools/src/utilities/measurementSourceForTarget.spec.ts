@@ -218,6 +218,168 @@ function probeAt(
 }
 
 describe('measurementSourceForTarget ultrasound full-frame source', () => {
+  it('invalidates and redraws when a pre-registered source is admitted to cache', () => {
+    const renderSpy = jest
+      .spyOn(annotationRenderingEngine, 'renderViewport')
+      .mockImplementation(() => {});
+    const fixture = createFixture();
+    const viewport = fixture.viewport as unknown as Types.IViewport;
+    const annotation = { data: { cachedStats: {} } };
+    try {
+      cache.removeImageLoadObject(measurementId, { force: true });
+      cache.pinImage(measurementId, sourcePin);
+      setViewportMeasurementStats(annotation, viewport, targetId, { value: 1 });
+      renderSpy.mockClear();
+      cache.putImageSync(measurementId, fixture.image);
+      expect(renderSpy).toHaveBeenCalledWith(viewport.element);
+      expect(
+        getViewportMeasurementStats(annotation, viewport, targetId)
+      ).toBeUndefined();
+      expect(measurementSourceForTarget(viewport, targetId)?.kind).toBe(
+        'dicom'
+      );
+    } finally {
+      fixture.cleanup();
+      renderSpy.mockRestore();
+    }
+  });
+
+  it('keeps stats for another owner but invalidates when the last pin is released', () => {
+    const renderSpy = jest
+      .spyOn(annotationRenderingEngine, 'renderViewport')
+      .mockImplementation(() => {});
+    const fixture = createFixture();
+    const viewport = fixture.viewport as unknown as Types.IViewport;
+    const annotation = { data: { cachedStats: {} } };
+    try {
+      cache.pinImage(measurementId, 'second-owner');
+      setViewportMeasurementStats(annotation, viewport, targetId, {
+        value: 10,
+      });
+      renderSpy.mockClear();
+      cache.unpinImage(measurementId, 'second-owner');
+      expect(
+        getViewportMeasurementStats(annotation, viewport, targetId)
+      ).toEqual({
+        value: 10,
+      });
+      expect(renderSpy).not.toHaveBeenCalled();
+      cache.unpinImage(measurementId, sourcePin);
+      expect(
+        getViewportMeasurementStats(annotation, viewport, targetId)
+      ).toBeUndefined();
+      expect(renderSpy).toHaveBeenCalledWith(viewport.element);
+      expect(measurementSourceForTarget(viewport, targetId)?.kind).toBe(
+        'displayed'
+      );
+      setViewportMeasurementStats(annotation, viewport, targetId, { value: 1 });
+      cache.pinImage(measurementId, sourcePin);
+      expect(
+        getViewportMeasurementStats(annotation, viewport, targetId)
+      ).toBeUndefined();
+    } finally {
+      cache.unpinImage(measurementId, 'second-owner');
+      fixture.cleanup();
+      renderSpy.mockRestore();
+    }
+  });
+
+  it.each([
+    ['RectangleROI', {}],
+    ['CircleROI', { area: 2, radius: 1 }],
+    ['Probe', { index: [4, 0, 0], Modality: 'CT' }],
+    ['Probe', { index: [0, 0, 0], value: Number.NaN }],
+    ['Probe', { value: 10 }],
+    ['Probe', { index: [Number.NaN, 0, 0], value: 10 }],
+    ['Probe', { index: [0, 0, 0], value: [1, null] }],
+  ])('omits incomplete %s statistics from exports', (toolName, stats) => {
+    const fixture = createFixture();
+    const viewport = fixture.viewport as unknown as Types.IViewport;
+    const annotation = {
+      data: { cachedStats: {} },
+      metadata: { toolName },
+    };
+    try {
+      setViewportMeasurementStats(annotation, viewport, targetId, stats);
+      expect(
+        getViewportMeasurementStatsData(annotation, viewport, [targetId])
+          .cachedStats
+      ).toEqual({});
+      expect(annotation.data.cachedStats[targetId]).toBe(stats);
+    } finally {
+      fixture.cleanup();
+    }
+  });
+
+  it.each([
+    ['Probe', { index: [0, 0, 0], value: 0 }],
+    ['Probe', { index: [0, 0, 0], value: [0, 1] }],
+    ['CircleROI', { area: 2, mean: 0, stdDev: 0, max: 0 }],
+    ['RectangleROI', { area: 2, mean: 1, stdDev: 0, max: 1 }],
+  ])(
+    'exports complete %s statistics including zero values',
+    (toolName, stats) => {
+      const fixture = createFixture();
+      const viewport = fixture.viewport as unknown as Types.IViewport;
+      const annotation = {
+        data: { cachedStats: {} },
+        metadata: { toolName },
+      };
+      try {
+        setViewportMeasurementStats(annotation, viewport, targetId, stats);
+        expect(
+          getViewportMeasurementStatsData(annotation, viewport, [targetId])
+            .cachedStats[targetId]
+        ).toBe(stats);
+      } finally {
+        fixture.cleanup();
+      }
+    }
+  );
+
+  it('rejects a metadata modality LUT even when source pixels are linearly prescaled', () => {
+    const fixture = createFixture();
+    fixture.image.preScale = { enabled: true, scaled: true };
+    const provider = (type: string, imageId: unknown) =>
+      type === 'modalityLutModule' && imageId === measurementId
+        ? { modalityLUTSequence: [{ lut: [100, 200] }] }
+        : undefined;
+    metaData.addProvider(provider, 11000);
+    try {
+      expect(
+        measurementSourceForTarget(
+          fixture.viewport as unknown as Types.IViewport,
+          targetId
+        )
+      ).toMatchObject({
+        kind: 'displayed',
+        fallbackReason: 'unsupported-scaling',
+      });
+    } finally {
+      metaData.removeProvider(provider);
+      fixture.cleanup();
+    }
+  });
+
+  it('rejects an image modality LUT even when source pixels are linearly prescaled', () => {
+    const fixture = createFixture();
+    fixture.image.preScale = { enabled: true, scaled: true };
+    fixture.image.modalityLUT = { lut: [100, 200], firstValueMapped: 0 };
+    try {
+      expect(
+        measurementSourceForTarget(
+          fixture.viewport as unknown as Types.IViewport,
+          targetId
+        )
+      ).toMatchObject({
+        kind: 'displayed',
+        fallbackReason: 'unsupported-scaling',
+      });
+    } finally {
+      fixture.cleanup();
+    }
+  });
+
   it('does not publish ROI statistics or events when calculation is disabled', () => {
     const fixture = createFixture();
     const listener = jest.fn();

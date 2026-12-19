@@ -1,16 +1,18 @@
 import {
+  convertPaletteColor,
+  convertPaletteColorWithFetch,
+} from './imageLoader/colorSpaceConverters/index';
+import {
   convertRGBColorByPixel,
   convertRGBColorByPlane,
   convertYBRFullByPixel,
   convertYBRFullByPlane,
-  convertPaletteColor,
-  convertPaletteColorWithFetch,
-} from './imageLoader/colorSpaceConverters/index';
+  convertColorSpace,
+} from './imageLoader/publicColorConverters';
 
 import { default as wadouri } from './imageLoader/wadouri/index';
 import { default as wadors } from './imageLoader/wadors/index';
 import { default as init } from './init';
-import { default as convertColorSpace } from './imageLoader/convertColorSpace';
 import { default as createImage } from './imageLoader/createImage';
 import { default as decodeJPEGBaseline8BitColor } from './imageLoader/decodeJPEGBaseline8BitColor';
 import { default as getImageFrame } from './imageLoader/getImageFrame';

@@ -705,7 +705,17 @@ class ProbeTool extends AnnotationTool {
 
       const source = measurementSourceForTarget(viewport, targetId);
       const dicomSource = source?.kind === 'dicom' ? source : undefined;
-      const image = dicomSource?.imageData ?? this.getTargetImageData(targetId);
+      const contentMode = csUtils.getViewportContentMode(viewport);
+      const isCurrentStackTarget =
+        targetId.startsWith('imageId:') &&
+        viewportSupportsImageSlices(viewport) &&
+        (!contentMode || contentMode === 'stack') &&
+        viewport.getCurrentImageId() === targetId.slice('imageId:'.length);
+      const image =
+        dicomSource?.imageData ??
+        (isCurrentStackTarget
+          ? viewport.getImageData()
+          : this.getTargetImageData(targetId));
 
       // If image does not exists for the targetId, skip. This can be due
       // to various reasons such as if the target was a volumeViewport, and
@@ -731,7 +741,7 @@ class ProbeTool extends AnnotationTool {
         // Index[2] for stackViewport is always 0, but for visualization
         // we reset it to be imageId index (skip for ECG; channel is already in ijk[2])
         if (targetId.startsWith('imageId:') && modality !== 'ECG') {
-          if (dicomSource) {
+          if (isCurrentStackTarget) {
             ijk[2] = viewport.getCurrentImageIdIndex();
           } else {
             const imageId = targetId.split('imageId:')[1];

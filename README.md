@@ -108,9 +108,9 @@ all three under the `@cornerstonejs/*` names so they share the same core cache:
 
 ```json
 {
-  "@cornerstonejs/core": "npm:@dedalusdiit/cornerstone3d-core@5.29.5-ded2",
-  "@cornerstonejs/tools": "npm:@dedalusdiit/cornerstone3d-tools@5.29.5-ded2",
-  "@cornerstonejs/dicom-image-loader": "npm:@dedalusdiit/cornerstone3d-dicom-image-loader@5.29.5-ded2"
+  "@cornerstonejs/core": "npm:@dedalusdiit/cornerstone3d-core@5.29.5-ded2.0.1",
+  "@cornerstonejs/tools": "npm:@dedalusdiit/cornerstone3d-tools@5.29.5-ded2.0.1",
+  "@cornerstonejs/dicom-image-loader": "npm:@dedalusdiit/cornerstone3d-dicom-image-loader@5.29.5-ded2.0.1"
 }
 ```
 
@@ -119,6 +119,8 @@ Verify the installed dependency tree contains only one copy of
 guarantee the identity of an aliased package.
 
 Measurement statistics are isolated by viewport and measurement-source revision.
+Cache admission, removal and first/last pin transitions refresh associated targets,
+including associations registered before loading completes.
 Complete imported SR statistics remain usable until the viewport's source changes.
 The legacy `annotation.data.cachedStats` shape is preserved, but represents the last
 calculated viewport. A viewport-specific export must select its data explicitly:
@@ -137,8 +139,23 @@ const exportAnnotation = { ...annotation, data };
 ```
 
 Pass that snapshot, not the shared annotation, to the exporter. Source registration,
-release and cache removal invalidate stale entries; the selector omits missing or
-stale statistics rather than returning another viewport's values.
+release and cache changes invalidate stale entries; the selector omits missing,
+stale or incomplete statistics rather than returning another viewport's values.
+Probe exports require finite values, and circle/rectangle exports require finite
+area, mean, standard deviation and maximum statistics.
+
+Pixel Value never infers quantitative HU from a grayscale rendered image alone.
+It requires a validated DICOM measurement source or decoded, quantitatively scaled
+DICOM display pixels. Declared CT Rescale Type units take precedence over the HU
+default; an explicitly unspecified type has no unit label.
+Active Pixel Value tools detach on group destruction and automatically reattach
+when an enabled viewport remains in their tool group.
+
+Public color converters at the package root and `imageLoader` entry point keep
+their promise-returning API. Internal conversion helpers are synchronous, and
+decode/conversion errors reject the image load rather than leaving it pending.
+Retained cache images keep their cleanup owner independently of progressive
+load objects until replacement or removal.
 
 Two scripts are provided for linking a local CS3D build into an OHIF checkout
 so you can iterate without publishing:

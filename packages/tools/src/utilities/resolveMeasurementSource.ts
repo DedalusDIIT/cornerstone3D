@@ -106,8 +106,8 @@ export default function resolveMeasurementSource(
     !dicom.imageId ||
     dicom.imageId === displayedImageId ||
     !sameIdentity(displayed.identity, dicom.identity) ||
-    !frameMatchesId(displayed.imageId, displayed.identity.frameNumber) ||
-    !frameMatchesId(dicom.imageId, dicom.identity.frameNumber)
+    !frameMatchesId(displayed.imageId, displayed.identity.frameNumber, false) ||
+    !frameMatchesId(dicom.imageId, dicom.identity.frameNumber, true)
   ) {
     return fallback('identity-mismatch');
   }
@@ -167,13 +167,12 @@ export default function resolveMeasurementSource(
     return fallback('incomplete-source');
   }
 
-  const sourceGeometry = utilities.getImageDataMetadata(image);
-  const geometry =
-    isUltrasound && !hasCompletePlane ? displayedData : sourceGeometry;
-  const geometryMatchesDisplay = isUltrasound
-    ? hasCompletePlane
-      ? sameGeometry(sourceGeometry, displayedData)
-      : sameDimensions(geometry, image.columns, image.rows)
+  const useDisplayedGeometry = isUltrasound && !hasCompletePlane;
+  const geometry = useDisplayedGeometry
+    ? displayedData
+    : utilities.getImageDataMetadata(image);
+  const geometryMatchesDisplay = useDisplayedGeometry
+    ? sameDimensions(geometry, image.columns, image.rows)
     : sameGeometry(geometry, displayedData);
   if (
     !validGeometry(geometry) ||
@@ -315,7 +314,11 @@ function partialPlaneMatchesDisplay(
   return true;
 }
 
-function frameMatchesId(imageId: string, frameNumber: number): boolean {
+function frameMatchesId(
+  imageId: string,
+  frameNumber: number,
+  requireQualifier: boolean
+): boolean {
   const frames = Array.from(
     imageId.matchAll(
       /\/frames\/([^/?#]+)|[?&](?:frame|frameNumber|simpleFrameList)=([^&#]*)/gi
@@ -323,7 +326,7 @@ function frameMatchesId(imageId: string, frameNumber: number): boolean {
     (match) => match[1] ?? match[2]
   );
   if (!frames.length) {
-    return frameNumber === 1;
+    return !requireQualifier || frameNumber === 1;
   }
   return frames.every(
     (frame) => /^[1-9]\d*$/.test(frame) && Number(frame) === frameNumber

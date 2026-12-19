@@ -106,7 +106,11 @@ function getCirclePlaneBasis(
       normal = [cross[0], cross[1], cross[2]];
     }
   }
-  if (!normal || vec3.squaredLength(normal as vec3) === 0) {
+  if (
+    !normal ||
+    !normal.every(Number.isFinite) ||
+    vec3.squaredLength(normal as vec3) === 0
+  ) {
     return;
   }
 
@@ -127,6 +131,83 @@ function getCirclePlaneBasis(
     [first[0], first[1], first[2]],
     [second[0], second[1], second[2]],
   ];
+}
+
+/**
+ * An old annotation may have no recorded plane. The current display can
+ * supply a plane for pixel geometry only if both handles actually lie on it
+ * and its canvas axes form a nondegenerate, reversible mapping.
+ */
+function getDisplayCirclePlaneBasis(
+  viewport,
+  canvasCenter: Types.Point2,
+  canvasHandle: Types.Point2,
+  points: Types.Point3[],
+  worldRadius: number
+): [Types.Point3, Types.Point3] | undefined {
+  const canvasRadius = getCanvasCircleRadius([canvasCenter, canvasHandle]);
+  if (!Number.isFinite(canvasRadius) || canvasRadius <= 0) {
+    return;
+  }
+  const canvasX: Types.Point2 = [
+    canvasCenter[0] + canvasRadius,
+    canvasCenter[1],
+  ];
+  const canvasY: Types.Point2 = [
+    canvasCenter[0],
+    canvasCenter[1] + canvasRadius,
+  ];
+  const worldPoints = [canvasCenter, canvasHandle, canvasX, canvasY].map((p) =>
+    viewport.canvasToWorld(p)
+  );
+  if (
+    worldPoints.some(
+      (point) => !point || point.length !== 3 || !point.every(Number.isFinite)
+    )
+  ) {
+    return;
+  }
+  const tolerance = 1e-5 * Math.max(1, worldRadius);
+  if (
+    vec3.distance(worldPoints[0], points[0] as vec3) > tolerance ||
+    vec3.distance(worldPoints[1], points[1] as vec3) > tolerance
+  ) {
+    return;
+  }
+  const axisX = vec3.subtract(vec3.create(), worldPoints[2], worldPoints[0]);
+  const axisY = vec3.subtract(vec3.create(), worldPoints[3], worldPoints[0]);
+  const normal = vec3.cross(vec3.create(), axisX, axisY);
+  const axisProduct = vec3.length(axisX) * vec3.length(axisY);
+  const normalLength = vec3.length(normal);
+  if (
+    !Number.isFinite(axisProduct) ||
+    !Number.isFinite(normalLength) ||
+    axisProduct === 0 ||
+    normalLength <= axisProduct * 1e-6
+  ) {
+    return;
+  }
+  const handle = vec3.subtract(vec3.create(), worldPoints[1], worldPoints[0]);
+  if (Math.abs(vec3.dot(handle, normal)) > tolerance * normalLength) {
+    return;
+  }
+  const canvasTolerance = 1e-5 * Math.max(1, canvasRadius);
+  const canvasPoints = [canvasCenter, canvasHandle, canvasX, canvasY];
+  for (const [index, canvasPoint] of canvasPoints.entries()) {
+    const roundTrip = viewport.worldToCanvas(worldPoints[index]);
+    if (
+      !roundTrip ||
+      roundTrip.length !== 2 ||
+      !roundTrip.every(Number.isFinite) ||
+      Math.hypot(roundTrip[0] - canvasPoint[0], roundTrip[1] - canvasPoint[1]) >
+        canvasTolerance
+    ) {
+      return;
+    }
+  }
+  return getCirclePlaneBasis({
+    viewPlaneNormal: [normal[0], normal[1], normal[2]],
+  });
 }
 
 /**
@@ -1048,7 +1129,17 @@ class CircleROITool extends AnnotationTool {
       const targetId = targetIds[i];
       const source = measurementSourceForTarget(viewport, targetId);
       const dicomSource = source?.kind === 'dicom' ? source : undefined;
-      const image = dicomSource?.imageData ?? this.getTargetImageData(targetId);
+      const contentMode = csUtils.getViewportContentMode(viewport);
+      const isCurrentStackTarget =
+        targetId.startsWith('imageId:') &&
+        viewportSupportsImageSlices(viewport) &&
+        (!contentMode || contentMode === 'stack') &&
+        viewport.getCurrentImageId() === targetId.slice('imageId:'.length);
+      const image =
+        dicomSource?.imageData ??
+        (isCurrentStackTarget
+          ? viewport.getImageData()
+          : this.getTargetImageData(targetId));
 
       // If image does not exists for the targetId, skip. This can be due
       // to various reasons such as if the target was a volumeViewport, and
@@ -1063,22 +1154,21 @@ class CircleROITool extends AnnotationTool {
       const { dimensions, imageData, metadata, voxelManager } = image;
 
       const handles = points.map((point) => imageData.worldToIndex(point));
-      const centerIndex = imageData.worldToIndex(
-        viewport.canvasToWorld(canvasCenter)
-      );
-      const canvasRadius = getCanvasCircleRadius([canvasCenter, canvasTop]);
-      const xIndex = imageData.worldToIndex(
-        viewport.canvasToWorld([
-          canvasCenter[0] + canvasRadius,
-          canvasCenter[1],
-        ])
-      );
-      const yIndex = imageData.worldToIndex(
-        viewport.canvasToWorld([
-          canvasCenter[0],
-          canvasCenter[1] + canvasRadius,
-        ])
-      );
+      const indicesForBasis = (basis: [Types.Point3, Types.Point3]) =>
+        basis.map((axis): Types.Point3 => {
+          const worldPoint = vec3.scaleAndAdd(
+            vec3.create(),
+            points[0] as vec3,
+            axis as vec3,
+            worldRadius
+          );
+          const index = imageData.worldToIndex([
+            worldPoint[0],
+            worldPoint[1],
+            worldPoint[2],
+          ]);
+          return [index[0], index[1], index[2]];
+        });
       let basisIndices: Types.Point3[] = [];
       let calibrationHandles = handles.slice(0, 2);
       const isUltrasound =
@@ -1101,20 +1191,7 @@ class CircleROITool extends AnnotationTool {
         // (and therefore its in-plane extents) is unavailable.
         calibrationHandles = [[Number.NaN, Number.NaN, Number.NaN]];
       } else if (isUltrasound && hasKnownCircleExtents) {
-        basisIndices = planeBasis.map((basis): Types.Point3 => {
-          const worldPoint = vec3.scaleAndAdd(
-            vec3.create(),
-            points[0] as vec3,
-            basis as vec3,
-            worldRadius
-          );
-          const index = imageData.worldToIndex([
-            worldPoint[0],
-            worldPoint[1],
-            worldPoint[2],
-          ]);
-          return [index[0], index[1], index[2]];
-        });
+        basisIndices = indicesForBasis(planeBasis);
         const calibrationCenter = handles[0];
         const indexExtents = <Types.Point3>[
           Math.hypot(
@@ -1144,18 +1221,47 @@ class CircleROITool extends AnnotationTool {
         image,
         calibrationHandles
       );
+      const isSpatialUltrasound =
+        'isSpatialUltrasound' in calibrate && calibrate.isSpatialUltrasound;
+      const isUltrasoundPixelPlane =
+        isUltrasound && dimensions[2] === 1 && calibrate.areaUnit === 'px²';
+      if (
+        isUltrasoundPixelPlane &&
+        !planeBasis &&
+        hasValidAreaAnnotationDimensions(worldRadius)
+      ) {
+        // This display plane is not proof of the annotation's full extents;
+        // it must never be used to select spatial-region calibration.
+        const displayBasis = getDisplayCirclePlaneBasis(
+          viewport,
+          canvasCenter,
+          canvasTop,
+          points,
+          worldRadius
+        );
+        if (displayBasis) {
+          basisIndices = indicesForBasis(displayBasis);
+        }
+      }
       // Representation is either simplified 2 points or 5 points, so we need to slice the handles to get the correct handles
       const radius = CircleROITool.calculateLengthInIndex(
-        calibrate,
+        isUltrasoundPixelPlane
+          ? { ...calibrate, scale: 1, scaleY: 1, scaleZ: 1 }
+          : calibrate,
         handles.slice(0, 2)
       );
       let area = Math.PI * radius * radius;
       let perimeter = 2 * Math.PI * radius;
-      if ('isSpatialUltrasound' in calibrate && calibrate.isSpatialUltrasound) {
-        const a = (xIndex[0] - centerIndex[0]) / calibrate.scale;
-        const b = (yIndex[0] - centerIndex[0]) / calibrate.scale;
-        const c = (xIndex[1] - centerIndex[1]) / calibrate.scaleY;
-        const d = (yIndex[1] - centerIndex[1]) / calibrate.scaleY;
+      const usePlaneEllipse = isSpatialUltrasound || isUltrasoundPixelPlane;
+      if (usePlaneEllipse && basisIndices.length === 2) {
+        // The annotation-plane basis is independent of the current canvas
+        // projection and of which point on the circumference is the handle.
+        const scale = isSpatialUltrasound ? calibrate.scale : 1;
+        const scaleY = isSpatialUltrasound ? calibrate.scaleY : 1;
+        const a = (basisIndices[0][0] - handles[0][0]) / scale;
+        const b = (basisIndices[1][0] - handles[0][0]) / scale;
+        const c = (basisIndices[0][1] - handles[0][1]) / scaleY;
+        const d = (basisIndices[1][1] - handles[0][1]) / scaleY;
         const determinant = Math.abs(a * d - b * c);
         area = Math.PI * determinant;
         const trace = a * a + b * b + c * c + d * d;
@@ -1173,8 +1279,13 @@ class CircleROITool extends AnnotationTool {
           Math.PI *
           (major + minor) *
           (1 + (3 * h) / (10 + Math.sqrt(4 - 3 * h)));
+      } else if (usePlaneEllipse && worldRadius !== 0) {
+        // A single handle cannot establish the ellipse without its plane.
+        area = Number.NaN;
+        perimeter = Number.NaN;
       }
-      const isEmptyArea = radius === 0;
+      const isEmptyArea =
+        radius === 0 || (usePlaneEllipse && !Number.isFinite(area));
       const { unit, areaUnit } = calibrate;
 
       // Generates a basic cached stats.

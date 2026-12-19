@@ -901,7 +901,17 @@ class RectangleROITool extends AnnotationTool {
 
       const source = measurementSourceForTarget(viewport, targetId);
       const dicomSource = source?.kind === 'dicom' ? source : undefined;
-      const image = dicomSource?.imageData ?? this.getTargetImageData(targetId);
+      const contentMode = csUtils.getViewportContentMode(viewport);
+      const isCurrentStackTarget =
+        targetId.startsWith('imageId:') &&
+        viewportSupportsImageSlices(viewport) &&
+        (!contentMode || contentMode === 'stack') &&
+        viewport.getCurrentImageId() === targetId.slice('imageId:'.length);
+      const image =
+        dicomSource?.imageData ??
+        (isCurrentStackTarget
+          ? viewport.getImageData()
+          : this.getTargetImageData(targetId));
 
       // If image does not exists for the targetId, skip. This can be due
       // to various reasons such as if the target was a volumeViewport, and
@@ -949,14 +959,23 @@ class RectangleROITool extends AnnotationTool {
           continuousIndexHandles[2],
         ]);
         const [origin, x, y] = continuousIndexHandles;
-        const area =
-          'isSpatialUltrasound' in calibrate && calibrate.isSpatialUltrasound
-            ? Math.abs(
-                (x[0] - origin[0]) * (y[1] - origin[1]) -
-                  (x[1] - origin[1]) * (y[0] - origin[0])
-              ) /
-              (calibrate.scale * calibrate.scaleY)
-            : Math.abs(width * height);
+        // Anisotropic world spacing makes rotated pixel-space edges oblique.
+        // Their length product is not the parallelogram's area.
+        const useIndexArea =
+          ('isSpatialUltrasound' in calibrate &&
+            calibrate.isSpatialUltrasound) ||
+          ((metadata.Modality === 'US' || dicomSource?.modality === 'US') &&
+            dimensions[2] === 1 &&
+            calibrate.areaUnit === 'px²' &&
+            calibrate.scale === 1 &&
+            calibrate.scaleY === 1);
+        const area = useIndexArea
+          ? Math.abs(
+              (x[0] - origin[0]) * (y[1] - origin[1]) -
+                (x[1] - origin[1]) * (y[0] - origin[0])
+            ) /
+            (calibrate.scale * calibrate.scaleY)
+          : Math.abs(width * height);
         const { areaUnit } = calibrate;
 
         const pixelUnitsOptions = {

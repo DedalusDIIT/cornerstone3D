@@ -1,0 +1,366 @@
+import vtkImageData from '@kitware/vtk.js/Common/DataModel/ImageData';
+import { utilities } from '@cornerstonejs/core';
+import ProbeTool from './ProbeTool';
+import CircleROITool from './CircleROITool';
+import RectangleROITool from './RectangleROITool';
+
+const imageId = 'test:current';
+const target = `imageId:${imageId}`;
+const region = {
+  regionLocationMinX0: 0,
+  regionLocationMaxX1: 63,
+  regionLocationMinY0: 0,
+  regionLocationMaxY1: 63,
+  regionDataType: 1,
+  physicalUnitsXDirection: 3,
+  physicalUnitsYDirection: 3,
+  physicalDeltaX: 0.1,
+  physicalDeltaY: 0.2,
+};
+
+function fixture(
+  modality = 'US',
+  calibration = { sequenceOfUltrasoundRegions: [region] },
+  depth = 1
+) {
+  const vtk = vtkImageData.newInstance();
+  vtk.setDimensions(64, 64, depth);
+  vtk.setDirection(new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1]));
+  vtk.setSpacing(2, 1, 1);
+  vtk.setOrigin(0, 0, 0);
+  const image = {
+    dimensions: [64, 64, depth],
+    direction: [1, 0, 0, 0, 1, 0, 0, 0, 1],
+    spacing: [2, 1, 1],
+    origin: [0, 0, 0],
+    imageData: vtk,
+    metadata: { Modality: modality },
+    hasPixelSpacing: false,
+    calibration,
+    voxelManager: utilities.VoxelManager.createImageVoxelManager({
+      width: 64,
+      height: 64,
+      scalarData: new Uint8Array(64 * 64).fill(7),
+    }),
+  };
+  const viewport = {
+    element: document.createElement('div'),
+    getCurrentImageId: () => imageId,
+    getCurrentImageIdIndex: () => 6,
+    getImageIds: () => [imageId],
+    hasImageURI: () => true,
+    getImageData: () => image,
+    worldToCanvas: ([x, y]) => [x / 2, y],
+    canvasToWorld: ([x, y]) => [x * 2, y, 0],
+  };
+  return { image, viewport };
+}
+
+function annotation(
+  points,
+  key = target,
+  metadata = { viewPlaneNormal: [0, 0, 1] }
+) {
+  return {
+    data: { cachedStats: { [key]: {} }, handles: { points } },
+    invalidated: false,
+    metadata: { referencedImageId: imageId, ...metadata },
+  };
+}
+
+function run(tool, ann, viewport) {
+  tool.isSuvScaled = () => false;
+  if (tool instanceof ProbeTool) {
+    tool._calculateCachedStats(ann, undefined, { viewport }, undefined, true);
+  } else if (tool instanceof CircleROITool) {
+    tool._calculateCachedStats(ann, viewport, undefined, { viewport });
+  } else {
+    tool._calculateCachedStats(ann, [0, 0, 1], [0, 1, 0], { viewport });
+  }
+  return ann.data.cachedStats[Object.keys(ann.data.cachedStats)[0]];
+}
+
+describe('measurement geometry and current stack target', () => {
+  it.each([ProbeTool, CircleROITool, RectangleROITool])(
+    'uses the requesting viewport for current target in %p without an association',
+    (Tool) => {
+      const { viewport, image } = fixture('CT', undefined);
+      const other = fixture('CT', undefined).image;
+      other.voxelManager.getAtIJKPoint = () => 99;
+      const tool = new Tool();
+      const lookup = jest.fn(() => other);
+      tool.getTargetImageData = lookup;
+      const points =
+        tool instanceof ProbeTool
+          ? [[40, 20, 0]]
+          : tool instanceof CircleROITool
+            ? [
+                [40, 20, 0],
+                [44, 20, 0],
+              ]
+            : [
+                [36, 18, 0],
+                [44, 18, 0],
+                [36, 22, 0],
+                [44, 22, 0],
+              ];
+      const stats = run(tool, annotation(points), viewport);
+      expect(viewport.getImageData()).toBe(image);
+      expect(lookup).not.toHaveBeenCalled();
+      if (tool instanceof ProbeTool) {
+        expect(stats).toMatchObject({ value: 7, index: [20, 20, 6] });
+      } else {
+        expect(stats.mean).toBe(7);
+      }
+    }
+  );
+
+  it.each([ProbeTool, CircleROITool, RectangleROITool])(
+    'retains shared lookup for a different target in %p',
+    (Tool) => {
+      const { viewport, image } = fixture('CT', undefined);
+      const tool = new Tool();
+      const lookup = jest.fn(() => image);
+      tool.getTargetImageData = lookup;
+      const points =
+        tool instanceof ProbeTool
+          ? [[40, 20, 0]]
+          : tool instanceof CircleROITool
+            ? [
+                [40, 20, 0],
+                [44, 20, 0],
+              ]
+            : [
+                [36, 18, 0],
+                [44, 18, 0],
+                [36, 22, 0],
+                [44, 22, 0],
+              ];
+      run(tool, annotation(points, 'volumeId:other'), viewport);
+      expect(lookup).toHaveBeenCalledWith('volumeId:other');
+    }
+  );
+
+  it.each([CircleROITool, RectangleROITool])(
+    'retains shared lookup for image targets in volume mode in %p',
+    (Tool) => {
+      const { viewport, image } = fixture('CT', undefined);
+      const volumeViewport = { ...viewport, getCurrentMode: () => 'volume' };
+      const tool = new Tool();
+      const lookup = jest.fn(() => image);
+      tool.getTargetImageData = lookup;
+      const points =
+        tool instanceof CircleROITool
+          ? [
+              [40, 20, 0],
+              [44, 20, 0],
+            ]
+          : [
+              [36, 18, 0],
+              [44, 18, 0],
+              [36, 22, 0],
+              [44, 22, 0],
+            ];
+      run(tool, annotation(points), volumeViewport);
+      expect(lookup).toHaveBeenCalledWith(target);
+    }
+  );
+
+  it('uses the index determinant for a rotated US rectangle outside the region', () => {
+    const { viewport } = fixture('US', {
+      sequenceOfUltrasoundRegions: [{ ...region, regionLocationMaxX1: 1 }],
+    });
+    const stats = run(
+      new RectangleROITool(),
+      annotation([
+        [40, 20, 0],
+        [44, 24, 0],
+        [36, 24, 0],
+        [40, 28, 0],
+      ]),
+      viewport
+    );
+    expect(stats.areaUnit).toBe('px²');
+    expect(stats.area).toBeCloseTo(16);
+  });
+
+  it('preserves the 3D rectangle pixel length product', () => {
+    const { viewport } = fixture(
+      'US',
+      {
+        sequenceOfUltrasoundRegions: [{ ...region, regionLocationMaxX1: 1 }],
+      },
+      3
+    );
+    const stats = run(
+      new RectangleROITool(),
+      annotation([
+        [40, 20, 0],
+        [44, 24, 0],
+        [36, 24, 0],
+        [40, 28, 0],
+      ]),
+      viewport
+    );
+    expect(stats.area).toBeCloseTo(20);
+  });
+
+  it.each([
+    [
+      'spatial',
+      { sequenceOfUltrasoundRegions: [region] },
+      16 * Math.PI,
+      2,
+      8,
+      'mm²',
+    ],
+    [
+      'pixel fallback',
+      { sequenceOfUltrasoundRegions: [{ ...region, regionLocationMaxX1: 1 }] },
+      8 * Math.PI,
+      2,
+      4,
+      'px²',
+    ],
+  ])(
+    'uses the annotation-plane ellipse for %s irrespective of handle direction',
+    (_, calibration, area, minor, major, unit) => {
+      const { viewport } = fixture('US', calibration);
+      const h = ((major - minor) / (major + minor)) ** 2;
+      const perimeter =
+        Math.PI * (major + minor) * (1 + (3 * h) / (10 + Math.sqrt(4 - 3 * h)));
+      for (const handle of [
+        [44, 20, 0],
+        [40, 24, 0],
+        [40 + Math.sqrt(8), 20 + Math.sqrt(8), 0],
+      ]) {
+        const stats = run(
+          new CircleROITool(),
+          annotation([[40, 20, 0], handle]),
+          viewport
+        );
+        expect(stats.areaUnit).toBe(unit);
+        expect(stats.area).toBeCloseTo(area, 4);
+        expect(stats.perimeter).toBeCloseTo(perimeter, 4);
+      }
+    }
+  );
+
+  it('uses unit pixel scales even without a US region calibration', () => {
+    const { viewport } = fixture('US', {});
+    const stats = run(
+      new CircleROITool(),
+      annotation([
+        [40, 20, 0],
+        [44, 20, 0],
+      ]),
+      viewport
+    );
+    expect(stats.areaUnit).toBe('px²');
+    expect(stats.radius).toBeCloseTo(2);
+    expect(stats.area).toBeCloseTo(8 * Math.PI);
+  });
+
+  it('checks the full circle extent, not only its center and handle', () => {
+    const { viewport } = fixture('US', {
+      sequenceOfUltrasoundRegions: [
+        {
+          ...region,
+          regionLocationMinX0: 18,
+          regionLocationMaxX1: 22,
+          regionLocationMinY0: 19,
+          regionLocationMaxY1: 21,
+        },
+      ],
+    });
+    const stats = run(
+      new CircleROITool(),
+      annotation([
+        [40, 20, 0],
+        [44, 20, 0],
+      ]),
+      viewport
+    );
+    expect(stats.areaUnit).toBe('px²');
+    expect(stats.area).toBeCloseTo(8 * Math.PI);
+  });
+
+  it('preserves the non-ultrasound circle definition', () => {
+    const { viewport } = fixture('CT', {});
+    const stats = run(
+      new CircleROITool(),
+      annotation([
+        [40, 20, 0],
+        [44, 20, 0],
+      ]),
+      viewport
+    );
+    expect(stats.area).toBeCloseTo(16 * Math.PI);
+    expect(stats.perimeter).toBeCloseTo(8 * Math.PI);
+  });
+
+  it('uses a validated display plane for pixels, never spatial units, when the annotation plane is absent', () => {
+    const { viewport } = fixture();
+    const h = ((4 - 2) / (4 + 2)) ** 2;
+    const perimeter = Math.PI * 6 * (1 + (3 * h) / (10 + Math.sqrt(4 - 3 * h)));
+    for (const handle of [
+      [44, 20, 0],
+      [40, 24, 0],
+      [40 + Math.sqrt(8), 20 + Math.sqrt(8), 0],
+    ]) {
+      const stats = run(
+        new CircleROITool(),
+        annotation([[40, 20, 0], handle], target, {}),
+        viewport
+      );
+      expect(stats.areaUnit).toBe('px²');
+      expect(stats.isEmptyArea).toBe(false);
+      expect(stats.area).toBeCloseTo(8 * Math.PI, 4);
+      expect(stats.perimeter).toBeCloseTo(perimeter, 4);
+    }
+  });
+
+  it.each([
+    ['off-plane handles', ([x, y]) => [x * 2, y, 0.25]],
+    ['degenerate display axes', ([x]) => [x * 2, 20, 0]],
+  ])('does not invent a pixel ellipse with %s', (_, canvasToWorld) => {
+    const { viewport } = fixture();
+    const stats = run(
+      new CircleROITool(),
+      annotation(
+        [
+          [40, 20, 0],
+          [44, 20, 0],
+        ],
+        target,
+        {}
+      ),
+      { ...viewport, canvasToWorld }
+    );
+    expect(stats.areaUnit).toBe('px²');
+    expect(stats.isEmptyArea).toBe(true);
+    expect(stats.area).toBeNaN();
+    expect(stats.perimeter).toBeNaN();
+  });
+
+  it('rejects a display mapping that does not round-trip the plane axes', () => {
+    const { viewport } = fixture();
+    const stats = run(
+      new CircleROITool(),
+      annotation(
+        [
+          [40, 20, 0],
+          [44, 20, 0],
+        ],
+        target,
+        {}
+      ),
+      {
+        ...viewport,
+        worldToCanvas: ([x, y]) => [x / 2, y + (y - 20) ** 2],
+      }
+    );
+    expect(stats.areaUnit).toBe('px²');
+    expect(stats.area).toBeNaN();
+  });
+});

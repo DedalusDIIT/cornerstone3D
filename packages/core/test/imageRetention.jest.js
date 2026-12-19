@@ -74,6 +74,124 @@ describe('image retention', () => {
     expect(cache.getImage('hq')).toBeDefined();
   });
 
+  it('notifies source consumers only on first-pin and last-unpin transitions', () => {
+    const listener = jest.fn();
+    eventTarget.addEventListener(
+      Events.IMAGE_CACHE_IMAGE_PIN_CHANGED,
+      listener
+    );
+    try {
+      cache.pinImage('hq', 'first');
+      cache.pinImage('hq', 'first');
+      cache.pinImage('hq', 'second');
+      cache.unpinImage('hq', 'first');
+      cache.unpinImage('hq', 'missing');
+      expect(listener.mock.calls.map(([event]) => event.detail)).toEqual([
+        { imageId: 'hq', pinned: true },
+      ]);
+      cache.unpinImage('hq', 'second');
+      cache.unpinImage('hq', 'second');
+      expect(listener.mock.calls.map(([event]) => event.detail)).toEqual([
+        { imageId: 'hq', pinned: true },
+        { imageId: 'hq', pinned: false },
+      ]);
+    } finally {
+      eventTarget.removeEventListener(
+        Events.IMAGE_CACHE_IMAGE_PIN_CHANGED,
+        listener
+      );
+    }
+  });
+
+  it.each(['purge', 'remove', 'failed reload'])(
+    'keeps retained pixel cleanup through %s',
+    async (operation) => {
+      const cleanup = jest.fn();
+      const retained = image('hq');
+      cache.pinImage('hq', 'measurement');
+      await cache.putImageLoadObject('hq', {
+        promise: Promise.resolve(retained),
+        decache: cleanup,
+      });
+      cache.setPartialImage('hq', undefined, true);
+      expect(cleanup).not.toHaveBeenCalled();
+
+      if (operation === 'failed reload') {
+        const failedCleanup = jest.fn();
+        await cache.putImageLoadObject('hq', {
+          promise: Promise.reject(new Error('reload failed')),
+          decache: failedCleanup,
+        });
+        expect(failedCleanup).toHaveBeenCalledTimes(1);
+        expect(cache.getImage('hq')).toBe(retained);
+        expect(cleanup).not.toHaveBeenCalled();
+      }
+      if (operation === 'purge') {
+        cache.purgeCache();
+      } else {
+        cache.removeImageLoadObject('hq', { force: true });
+      }
+      expect(cleanup).toHaveBeenCalledTimes(1);
+      expect(cache.getCacheSize()).toBe(0);
+    }
+  );
+
+  it('cleans old pixels on successful replacement and new pixels on removal', async () => {
+    const oldCleanup = jest.fn();
+    const newCleanup = jest.fn();
+    cache.pinImage('hq', 'measurement');
+    await cache.putImageLoadObject('hq', {
+      promise: Promise.resolve(image('hq')),
+      decache: oldCleanup,
+    });
+    cache.setPartialImage('hq', undefined, true);
+    await cache.putImageLoadObject('hq', {
+      promise: Promise.resolve(image('hq', 6)),
+      decache: newCleanup,
+    });
+    expect(oldCleanup).toHaveBeenCalledTimes(1);
+    expect(newCleanup).not.toHaveBeenCalled();
+    cache.removeImageLoadObject('hq', { force: true });
+    expect(oldCleanup).toHaveBeenCalledTimes(1);
+    expect(newCleanup).toHaveBeenCalledTimes(1);
+    expect(cache.getCacheSize()).toBe(0);
+  });
+
+  it('keeps cleanup ownership when a reload returns the same retained pixels', async () => {
+    const cleanup = jest.fn();
+    const retained = image('hq');
+    cache.pinImage('hq', 'measurement');
+    await cache.putImageLoadObject('hq', {
+      promise: Promise.resolve(retained),
+      decache: cleanup,
+    });
+    cache.setPartialImage('hq', undefined, true);
+    await cache.putImageLoadObject('hq', {
+      promise: Promise.resolve(retained),
+    });
+    expect(cleanup).not.toHaveBeenCalled();
+    cache.removeImageLoadObject('hq', { force: true });
+    expect(cleanup).toHaveBeenCalledTimes(1);
+    expect(cache.getCacheSize()).toBe(0);
+  });
+
+  it('releases old cleanup ownership on an explicit unpinned partial replacement', async () => {
+    const cleanup = jest.fn();
+    cache.pinImage('hq', 'measurement');
+    await cache.putImageLoadObject('hq', {
+      promise: Promise.resolve(image('hq')),
+      decache: cleanup,
+    });
+    cache.unpinImage('hq', 'measurement');
+    const partial = image('hq', 2);
+    cache.setPartialImage('hq', partial);
+    expect(cleanup).toHaveBeenCalledTimes(1);
+    expect(cache.getImage('hq')).toBe(partial);
+    expect(cache.getCacheSize()).toBe(0);
+    cache.removeImageLoadObject('hq');
+    expect(cleanup).toHaveBeenCalledTimes(1);
+  });
+
   it('reports capacity exhaustion when all reclaimable bytes are pinned', async () => {
     cache.putImageSync('hq', image('hq', 8));
     cache.pinImage('hq', 'measurement');

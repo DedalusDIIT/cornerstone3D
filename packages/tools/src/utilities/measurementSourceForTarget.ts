@@ -2,6 +2,7 @@ import {
   cache,
   Enums as CoreEnums,
   eventTarget,
+  metaData,
   getRenderingEngines,
   utilities as csUtils,
 } from '@cornerstonejs/core';
@@ -74,6 +75,16 @@ function renderIfCurrent(viewport: Types.IViewport, imageId: string): void {
 
 function handleImageCacheRemoval(event: Event): void {
   const imageId = (event as CustomEvent<{ imageId?: string }>).detail?.imageId;
+  invalidateImageTargets(imageId);
+}
+
+function handleImageCacheAddition(event: Event): void {
+  const imageId = (event as CustomEvent<{ image?: { imageId: string } }>).detail
+    ?.image?.imageId;
+  invalidateImageTargets(imageId);
+}
+
+function invalidateImageTargets(imageId: string | undefined): void {
   if (!imageId) {
     return;
   }
@@ -112,6 +123,14 @@ function handleImageCacheRemoval(event: Event): void {
 
 eventTarget.addEventListener(
   CoreEnums.Events.IMAGE_CACHE_IMAGE_REMOVED,
+  handleImageCacheRemoval
+);
+eventTarget.addEventListener(
+  CoreEnums.Events.IMAGE_CACHE_IMAGE_ADDED,
+  handleImageCacheAddition
+);
+eventTarget.addEventListener(
+  CoreEnums.Events.IMAGE_CACHE_IMAGE_PIN_CHANGED,
   handleImageCacheRemoval
 );
 
@@ -245,17 +264,57 @@ export function invalidateViewportMeasurementStats(annotation: object): void {
 export function getViewportMeasurementStatsData<
   TData extends { cachedStats?: Record<string, unknown> },
 >(
-  annotation: { data: TData },
+  annotation: { data: TData; metadata?: { toolName?: string } },
   viewport: Types.IViewport,
   targetIds: string[]
 ): TData {
   const cachedStats: Record<string, unknown> = {};
   for (const targetId of targetIds) {
     const stats = getViewportMeasurementStats(annotation, viewport, targetId);
-    if (stats === undefined) {
-      delete cachedStats[targetId];
-    } else {
+    if (isCompleteMeasurementStats(stats, annotation.metadata?.toolName)) {
       cachedStats[targetId] = stats;
+    }
+
+    function isCompleteMeasurementStats(
+      stats: unknown,
+      toolName?: string
+    ): boolean {
+      if (!stats || typeof stats !== 'object' || !Object.keys(stats).length) {
+        return false;
+      }
+      const isFiniteValue = (value: unknown) =>
+        typeof value === 'number' && Number.isFinite(value);
+      if (toolName === 'Probe' || 'index' in stats) {
+        if (
+          !('value' in stats) ||
+          !('index' in stats) ||
+          !Array.isArray(stats.index) ||
+          stats.index.length !== 3 ||
+          !stats.index.every(isFiniteValue)
+        ) {
+          return false;
+        }
+        return Array.isArray(stats.value)
+          ? stats.value.length > 0 && stats.value.every(isFiniteValue)
+          : isFiniteValue(stats.value);
+      }
+      if (
+        toolName === 'RectangleROI' ||
+        toolName === 'CircleROI' ||
+        'area' in stats
+      ) {
+        return (
+          'area' in stats &&
+          isFiniteValue(stats.area) &&
+          'mean' in stats &&
+          isFiniteValue(stats.mean) &&
+          'stdDev' in stats &&
+          isFiniteValue(stats.stdDev) &&
+          'max' in stats &&
+          isFiniteValue(stats.max)
+        );
+      }
+      return true;
     }
   }
   return { ...annotation.data, cachedStats } as TData;
@@ -292,7 +351,12 @@ export function measurementSourceForTarget(
       displayed && { ...displayed, fallbackReason: 'unsupported-modality' }
     );
   }
-  // An unscaled modality LUT is not equivalent to a linear rescale.
+  // Linear pre-scaling does not apply a nonlinear modality LUT.
+  const hasModalityLUT = Boolean(
+    source.modalityLUT ||
+      metaData.get('modalityLutModule', source.imageId)?.modalityLUTSequence
+        ?.length
+  );
   const hasInvalidUSLinearScaling =
     source.modality === 'US' &&
     ((source.slope === undefined) !== (source.intercept === undefined) ||
@@ -304,7 +368,8 @@ export function measurementSourceForTarget(
     (!Number.isFinite(source.slope) || !Number.isFinite(source.intercept));
   if (
     hasInvalidUSLinearScaling ||
-    (!source.isPreScaled && (source.modalityLUT || hasInvalidLinearScaling))
+    hasModalityLUT ||
+    (!source.isPreScaled && hasInvalidLinearScaling)
   ) {
     const displayed = resolveMeasurementSource(viewport, imageId);
     return displayed && { ...displayed, fallbackReason: 'unsupported-scaling' };

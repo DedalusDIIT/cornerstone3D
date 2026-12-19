@@ -1,6 +1,7 @@
 import {
   cache,
   eventTarget,
+  metaData,
   getEnabledElementByIds,
   Enums as CoreEnums,
   utilities,
@@ -23,14 +24,13 @@ type Cursor = { canvas: Types.Point2; touch: boolean };
  * Register and add to a tool group, then activate without a mouse binding.
  * Observes normalized mouse hover/drag and touch start/drag without consuming
  * them; the readout is viewport-local, not a stored annotation. Use the usual
- * annotation text styles for this tool. Disable before destroying the group:
- * ToolGroupManager's destroy API does not notify tool instances.
+ * annotation text styles for this tool. Group destruction tears down listeners.
  *
  * `configuration.getUnit(imageId, modality, probeUnit)` can select the unit
  * for each image. For legacy Nova parity, return HU only for CT ORIGINAL,
  * non-LOCALIZER images, otherwise SI; return undefined when image type is
- * unavailable to omit the unit. RGB display fallbacks are never labeled HU,
- * even if the callback returns HU; grayscale DICOM pixels and other callback
+ * unavailable to omit the unit. Unverified display fallbacks are never labeled HU,
+ * even if the callback returns HU; quantitative DICOM pixels and other callback
  * results retain their configured units. Probe source selection and scaling
  * are reused; this tool does not load or display images.
  */
@@ -53,6 +53,10 @@ class PixelValueTool extends ProbeTool {
     eventTarget.addEventListener(
       CoreEnums.Events.ELEMENT_DISABLED,
       this.elementDisabled
+    );
+    eventTarget.addEventListener(
+      CoreEnums.Events.ELEMENT_ENABLED,
+      this.elementEnabled
     );
     getToolGroup(this.toolGroupId)?.viewportsInfo.forEach((info) =>
       this.attach(info)
@@ -87,6 +91,19 @@ class PixelValueTool extends ProbeTool {
   private elementDisabled = (evt: CustomEvent): void => {
     if (this.elements.has(evt.detail.element)) {
       this.detach(evt.detail.element, false);
+    }
+  };
+
+  private elementEnabled = (evt: CustomEvent<ViewportInfo>): void => {
+    const info = evt.detail;
+    if (
+      getToolGroup(this.toolGroupId)?.viewportsInfo.some(
+        (viewport) =>
+          viewport.viewportId === info.viewportId &&
+          viewport.renderingEngineId === info.renderingEngineId
+      )
+    ) {
+      this.attach(info);
     }
   };
 
@@ -135,6 +152,10 @@ class PixelValueTool extends ProbeTool {
     eventTarget.removeEventListener(
       CoreEnums.Events.ELEMENT_DISABLED,
       this.elementDisabled
+    );
+    eventTarget.removeEventListener(
+      CoreEnums.Events.ELEMENT_ENABLED,
+      this.elementEnabled
     );
     for (const element of this.elements.keys()) {
       this.detach(element);
@@ -226,18 +247,37 @@ class PixelValueTool extends ProbeTool {
     const displayedImage = referencedImageId
       ? cache.getImage(referencedImageId)
       : undefined;
-    const isRgbFallback =
-      source?.kind !== 'dicom' &&
-      displayedImage?.color === true &&
-      displayedImage.numberOfComponents > 1;
-    const isUnverifiedFallback =
+    const frame = displayedImage?.imageFrame;
+    const sampledPixels = frame?.pixelData
+      ? viewport.getImageData()?.voxelManager?.getScalarData?.()
+      : undefined;
+    const hasQuantitativeDisplayPixels = Boolean(
+      displayedImage &&
+        !displayedImage.color &&
+        displayedImage.numberOfComponents === 1 &&
+        frame?.samplesPerPixel === 1 &&
+        frame.pixelData &&
+        frame.pixelData === sampledPixels &&
+        ['MONOCHROME1', 'MONOCHROME2'].includes(
+          frame.photometricInterpretation
+        ) &&
+        !displayedImage.modalityLUT &&
+        !metaData.get('modalityLutModule', referencedImageId)
+          ?.modalityLUTSequence?.length &&
+        (displayedImage.preScale?.scaled === true ||
+          (displayedImage.slope === 1 && displayedImage.intercept === 0))
+    );
+    const canLabelHU =
+      source?.kind === 'dicom'
+        ? source.rescaledUnits?.trim().toUpperCase() === 'HU'
+        : hasQuantitativeDisplayPixels &&
+          modalityUnit?.trim().toUpperCase() === 'HU';
+    if (
       targetId.startsWith('imageId:') &&
-      source?.kind !== 'dicom' &&
-      (!displayedImage || isRgbFallback);
-    if (isUnverifiedFallback && unit?.trim().toUpperCase() === 'HU') {
-      // Nova's callback can infer HU from modality/ImageType metadata. RGB
-      // display pixels, or an evicted/unverified displayed image, are not
-      // evidence that the sampled values are calibrated grayscale CT values.
+      !canLabelHU &&
+      unit?.trim().toUpperCase() === 'HU'
+    ) {
+      // Neither CT metadata nor a grayscale buffer proves quantitative pixels.
       unit = undefined;
     }
     const offset = cursor.touch ? -70 : 12;

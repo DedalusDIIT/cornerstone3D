@@ -114,6 +114,58 @@ describe('measurement source resolution', () => {
     expect(viewport.render).not.toHaveBeenCalled();
   });
 
+  it('accepts an opaque displayed ID for a later explicitly qualified DICOM frame', () => {
+    const opaqueId = 'displayed:opaque';
+    viewport.getCurrentImageId.mockReturnValue(opaqueId);
+    association.displayed.imageId = opaqueId;
+    expect(resolveMeasurementSource(viewport, opaqueId, association).kind).toBe(
+      'dicom'
+    );
+    association.dicom.imageId = 'measurement:unqualified';
+    expect(
+      resolveMeasurementSource(viewport, opaqueId, association).fallbackReason
+    ).toBe('identity-mismatch');
+    association.displayed.imageId = `${opaqueId}?frame=3`;
+    viewport.getCurrentImageId.mockReturnValue(association.displayed.imageId);
+    association.dicom.imageId = dicomId;
+    expect(
+      resolveMeasurementSource(
+        viewport,
+        association.displayed.imageId,
+        association
+      ).fallbackReason
+    ).toBe('identity-mismatch');
+  });
+
+  it('uses validated display geometry without constructing an absent ultrasound plane', () => {
+    modules.generalSeriesModule.modality = 'US';
+    displayedData.metadata.Modality = 'US';
+    modules.imagePlaneModule = undefined;
+    const result = resolveMeasurementSource(viewport, displayedId, association);
+    expect(result.kind).toBe('dicom');
+    expect(result.imageData.spacing).toBe(displayedData.spacing);
+  });
+
+  it.each([
+    [undefined, 'HU'],
+    [' HU ', 'HU'],
+    ['OD', 'OD'],
+    ['US', undefined],
+    ['', undefined],
+  ])(
+    'uses CT rescale type %s for its measurement unit',
+    (rescaleType, unit) => {
+      modules.modalityLutModule = { rescaleType };
+      const result = resolveMeasurementSource(
+        viewport,
+        displayedId,
+        association
+      );
+      expect(result.rescaledUnits).toBe(unit);
+      expect(result.units).toBe('raw');
+    }
+  );
+
   it('returns source-specific scaling state, slope, intercept and units', () => {
     source.modalityLUT = { firstValueMapped: 0, lut: [1, 2] };
     let result = resolveMeasurementSource(viewport, displayedId, association);

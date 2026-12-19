@@ -1,4 +1,10 @@
-import { cache, utilities as csUtils } from '@cornerstonejs/core';
+import {
+  cache,
+  Enums as CoreEnums,
+  eventTarget,
+  getRenderingEngines,
+  utilities as csUtils,
+} from '@cornerstonejs/core';
 import type { Types } from '@cornerstonejs/core';
 import {
   getCalibratedLengthUnitsAndScale,
@@ -10,11 +16,121 @@ import type {
   MeasurementSource,
 } from './resolveMeasurementSource';
 import { viewportSupportsImageSlices } from './viewportCapabilities';
+import triggerAnnotationRender from './triggerAnnotationRender';
 
 const associations = new WeakMap<
   object,
   Map<string, MeasurementImageAssociation>
 >();
+const registeredViewports = new Set<Types.IViewport>();
+const sourceRevisions = new WeakMap<object, Map<string, number>>();
+type CachedViewportStats = {
+  revision: number;
+  stats: unknown;
+};
+const viewportStats = new WeakMap<
+  object,
+  WeakMap<object, Map<string, CachedViewportStats>>
+>();
+const publicStatsOwners = new WeakMap<
+  object,
+  Map<string, { viewport: object; revision: number }>
+>();
+
+function getTargetImageId(targetId: string): string {
+  return targetId.startsWith('imageId:')
+    ? targetId.slice('imageId:'.length)
+    : targetId;
+}
+
+function getSourceRevision(viewport: object, targetId: string): number {
+  const imageId = getTargetImageId(targetId);
+  return sourceRevisions.get(viewport)?.get(imageId) ?? 0;
+}
+
+function bumpSourceRevision(viewport: Types.IViewport, imageId: string): void {
+  let revisions = sourceRevisions.get(viewport);
+  if (!revisions) {
+    revisions = new Map();
+    sourceRevisions.set(viewport, revisions);
+  }
+  revisions.set(imageId, (revisions.get(imageId) ?? 0) + 1);
+}
+
+function renderViewport(viewport: Types.IViewport): void {
+  if (viewport.element) {
+    triggerAnnotationRender(viewport.element as HTMLDivElement);
+  }
+}
+
+function renderIfCurrent(viewport: Types.IViewport, imageId: string): void {
+  if (
+    viewportSupportsImageSlices(viewport) &&
+    viewport.getCurrentImageId() === imageId
+  ) {
+    renderViewport(viewport);
+  }
+}
+
+function handleImageCacheRemoval(event: Event): void {
+  const imageId = (event as CustomEvent<{ imageId?: string }>).detail?.imageId;
+  if (!imageId) {
+    return;
+  }
+  const viewports = new Set(registeredViewports);
+  for (const renderingEngine of getRenderingEngines() ?? []) {
+    for (const viewport of renderingEngine.getViewports?.() ?? []) {
+      viewports.add(viewport);
+    }
+  }
+  for (const viewport of viewports) {
+    if (!viewportSupportsImageSlices(viewport)) {
+      continue;
+    }
+    const displayedImageId = viewport.getCurrentImageId();
+    const affectedImageIds = new Set<string>();
+    const viewportAssociations = associations.get(viewport);
+    if (viewportAssociations) {
+      for (const [associatedDisplayedId, association] of viewportAssociations) {
+        if (
+          associatedDisplayedId === imageId ||
+          association.dicom.imageId === imageId
+        ) {
+          affectedImageIds.add(associatedDisplayedId);
+        }
+      }
+    }
+    if (displayedImageId === imageId) {
+      affectedImageIds.add(displayedImageId);
+    }
+    for (const affectedImageId of affectedImageIds) {
+      bumpSourceRevision(viewport, affectedImageId);
+      renderIfCurrent(viewport, affectedImageId);
+    }
+  }
+}
+
+eventTarget.addEventListener(
+  CoreEnums.Events.IMAGE_CACHE_IMAGE_REMOVED,
+  handleImageCacheRemoval
+);
+
+function getViewportStatsMap(
+  annotation: object,
+  viewport: object
+): Map<string, CachedViewportStats> {
+  let byViewport = viewportStats.get(annotation);
+  if (!byViewport) {
+    byViewport = new WeakMap();
+    viewportStats.set(annotation, byViewport);
+  }
+  let byTarget = byViewport.get(viewport);
+  if (!byTarget) {
+    byTarget = new Map();
+    byViewport.set(viewport, byTarget);
+  }
+  return byTarget;
+}
 
 /**
  * Register an application-supplied association for one viewport and image.
@@ -42,15 +158,102 @@ export function registerMeasurementImageAssociation(
     fullFrame: association.fullFrame,
   };
   byImage.set(registered.displayed.imageId, registered);
+  registeredViewports.add(viewport);
+  bumpSourceRevision(viewport, registered.displayed.imageId);
+  renderIfCurrent(viewport, registered.displayed.imageId);
 
   return () => {
     if (byImage.get(registered.displayed.imageId) === registered) {
       byImage.delete(registered.displayed.imageId);
+      bumpSourceRevision(viewport, registered.displayed.imageId);
       if (!byImage.size) {
         associations.delete(viewport);
+        registeredViewports.delete(viewport);
       }
+      renderIfCurrent(viewport, registered.displayed.imageId);
     }
   };
+}
+
+/**
+ * Stats remain exported in the public target-keyed annotation shape. The
+ * in-memory sidecar prevents one viewport/source from reusing another's data.
+ */
+export function getViewportMeasurementStats(
+  annotation: { data?: { cachedStats?: Record<string, unknown> } },
+  viewport: Types.IViewport,
+  targetId: string
+): unknown {
+  const revision = getSourceRevision(viewport, targetId);
+  const entry = viewportStats.get(annotation)?.get(viewport)?.get(targetId);
+  if (entry?.revision === revision) {
+    return entry.stats;
+  }
+
+  const publicStats = annotation.data?.cachedStats?.[targetId];
+  const owner = publicStatsOwners.get(annotation)?.get(targetId);
+  const canAdoptUnownedStats = !targetId.startsWith('imageId:');
+  if (
+    publicStats !== undefined &&
+    ((owner && owner.viewport === viewport && owner.revision === revision) ||
+      (!owner && canAdoptUnownedStats))
+  ) {
+    getViewportStatsMap(annotation, viewport).set(targetId, {
+      revision,
+      stats: publicStats,
+    });
+    let owners = publicStatsOwners.get(annotation);
+    if (!owners) {
+      owners = new Map();
+      publicStatsOwners.set(annotation, owners);
+    }
+    owners.set(targetId, { viewport, revision });
+    return publicStats;
+  }
+}
+
+export function setViewportMeasurementStats(
+  annotation: {
+    data: { cachedStats?: Record<string, unknown> };
+  },
+  viewport: Types.IViewport,
+  targetId: string,
+  stats: unknown
+): void {
+  const revision = getSourceRevision(viewport, targetId);
+  getViewportStatsMap(annotation, viewport).set(targetId, { revision, stats });
+  let owners = publicStatsOwners.get(annotation);
+  if (!owners) {
+    owners = new Map();
+    publicStatsOwners.set(annotation, owners);
+  }
+  owners.set(targetId, { viewport, revision });
+  const cachedStats = (annotation.data.cachedStats ??= {});
+  cachedStats[targetId] = stats;
+}
+
+export function invalidateViewportMeasurementStats(annotation: object): void {
+  viewportStats.delete(annotation);
+  publicStatsOwners.delete(annotation);
+}
+
+export function getViewportMeasurementStatsData<
+  TData extends { cachedStats?: Record<string, unknown> },
+>(
+  annotation: { data: TData },
+  viewport: Types.IViewport,
+  targetIds: string[]
+): TData {
+  const cachedStats = { ...(annotation.data.cachedStats ?? {}) };
+  for (const targetId of targetIds) {
+    const stats = getViewportMeasurementStats(annotation, viewport, targetId);
+    if (stats === undefined) {
+      delete cachedStats[targetId];
+    } else {
+      cachedStats[targetId] = stats;
+    }
+  }
+  return { ...annotation.data, cachedStats } as TData;
 }
 
 /** Resolve only the current stack image, never another image or a volume. */

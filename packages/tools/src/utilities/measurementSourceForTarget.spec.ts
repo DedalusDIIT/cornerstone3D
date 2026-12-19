@@ -8,7 +8,9 @@ import {
 } from '@cornerstonejs/core';
 import type { Types } from '@cornerstonejs/core';
 import ProbeTool from '../tools/annotation/ProbeTool';
+import CircleROITool from '../tools/annotation/CircleROITool';
 import RectangleROITool from '../tools/annotation/RectangleROITool';
+import ToolEvents from '../enums/Events';
 import { annotationRenderingEngine } from '../stateManagement/annotation/AnnotationRenderingEngine';
 import {
   getCalibratedLengthUnitsAndScale,
@@ -216,6 +218,39 @@ function probeAt(
 }
 
 describe('measurementSourceForTarget ultrasound full-frame source', () => {
+  it('does not publish ROI statistics or events when calculation is disabled', () => {
+    const fixture = createFixture();
+    const listener = jest.fn();
+    eventTarget.addEventListener(ToolEvents.ANNOTATION_MODIFIED, listener);
+    try {
+      const circle = new CircleROITool();
+      const rectangle = new RectangleROITool();
+      circle.configuration.calculateStats = false;
+      rectangle.configuration.calculateStats = false;
+      const annotation = { data: { cachedStats: {} }, invalidated: true };
+      circle._calculateCachedStatsForViewport(
+        annotation,
+        fixture.viewport,
+        undefined,
+        undefined,
+        { [targetId]: {} }
+      );
+      rectangle._calculateCachedStatsForViewport(
+        annotation,
+        undefined,
+        undefined,
+        { viewport: fixture.viewport },
+        { [targetId]: {} }
+      );
+      expect(annotation.data.cachedStats).toEqual({});
+      expect(annotation.invalidated).toBe(true);
+      expect(listener).not.toHaveBeenCalled();
+    } finally {
+      eventTarget.removeEventListener(ToolEvents.ANNOTATION_MODIFIED, listener);
+      fixture.cleanup();
+    }
+  });
+
   it('isolates viewport stats and refreshes on association and cache lifecycle changes', () => {
     const renderSpy = jest
       .spyOn(annotationRenderingEngine, 'renderViewport')
@@ -231,6 +266,7 @@ describe('measurementSourceForTarget ultrasound full-frame source', () => {
       data: { cachedStats: { [targetId]: { value: 'persisted' } } },
     };
     let unregisterB: (() => void) | undefined;
+    let unregisterOffscreen: (() => void) | undefined;
 
     try {
       renderSpy.mockClear();
@@ -240,6 +276,13 @@ describe('measurementSourceForTarget ultrasound full-frame source', () => {
         dicom: { imageId: measurementId, identity },
       });
       expect(renderSpy).toHaveBeenCalledWith(viewportB.element);
+      const offscreenId = 'displayed:ultrasound-offscreen';
+      const offscreenTargetId = `imageId:${offscreenId}`;
+      unregisterOffscreen = registerMeasurementImageAssociation(viewportA, {
+        fullFrame: true,
+        displayed: { imageId: offscreenId, identity },
+        dicom: { imageId: 'measurement:ultrasound-offscreen', identity },
+      });
 
       setViewportMeasurementStats(annotation, viewportA, targetId, {
         value: 'viewport-a',
@@ -261,6 +304,9 @@ describe('measurementSourceForTarget ultrasound full-frame source', () => {
       expect(annotation.data.cachedStats[targetId]).toEqual({
         value: 'viewport-b',
       });
+      setViewportMeasurementStats(annotation, viewportA, offscreenTargetId, {
+        value: 'offscreen-stats',
+      });
 
       renderSpy.mockClear();
       eventTarget.dispatchEvent(
@@ -276,8 +322,26 @@ describe('measurementSourceForTarget ultrasound full-frame source', () => {
       expect(
         getViewportMeasurementStats(annotation, viewportB, targetId)
       ).toBeUndefined();
+      expect(
+        getViewportMeasurementStats(annotation, viewportA, offscreenTargetId)
+      ).toEqual({ value: 'offscreen-stats' });
+      expect(
+        renderSpy.mock.calls.filter(
+          ([element]) => element === viewportA.element
+        )
+      ).toHaveLength(1);
 
       renderSpy.mockClear();
+      eventTarget.dispatchEvent(
+        new CustomEvent(Enums.Events.IMAGE_CACHE_IMAGE_REMOVED, {
+          detail: { imageId: 'measurement:ultrasound-offscreen' },
+        })
+      );
+      expect(renderSpy).not.toHaveBeenCalled();
+      expect(
+        getViewportMeasurementStats(annotation, viewportA, offscreenTargetId)
+      ).toBeUndefined();
+
       unregisterB();
       unregisterB = undefined;
       expect(renderSpy).toHaveBeenCalledWith(viewportB.element);
@@ -285,9 +349,93 @@ describe('measurementSourceForTarget ultrasound full-frame source', () => {
         getViewportMeasurementStats(annotation, viewportB, targetId)
       ).toBeUndefined();
     } finally {
+      unregisterOffscreen?.();
       unregisterB?.();
       fixture.cleanup();
       renderSpy.mockRestore();
+    }
+  });
+
+  it('does not adopt unowned stack stats but preserves persisted volume stats', () => {
+    const fixture = createFixture();
+    const viewport = fixture.viewport as unknown as Types.IViewport;
+    const annotation = {
+      data: {
+        cachedStats: {
+          [targetId]: { value: 'unverified-stack-value' },
+          'volumeId:volume': { value: 'persisted-volume-value' },
+        },
+      },
+    };
+
+    try {
+      expect(
+        getViewportMeasurementStats(annotation, viewport, targetId)
+      ).toBeUndefined();
+      expect(
+        getViewportMeasurementStats(annotation, viewport, 'volumeId:volume')
+      ).toEqual({ value: 'persisted-volume-value' });
+      const viewportData = getViewportMeasurementStatsData(
+        annotation,
+        viewport,
+        [targetId, 'volumeId:volume']
+      );
+      expect(viewportData.cachedStats[targetId]).toBeUndefined();
+      expect(viewportData.cachedStats['volumeId:volume']).toEqual({
+        value: 'persisted-volume-value',
+      });
+    } finally {
+      fixture.cleanup();
+    }
+  });
+
+  it('publishes Probe stats before dispatching StatsUpdated', () => {
+    const fixture = createFixture();
+    const viewport = fixture.viewport as unknown as Types.IViewport;
+    const annotation = {
+      data: {
+        cachedStats: { [targetId]: { value: 'stale-public-value' } },
+        handles: { points: [[0, 0, 0] as Types.Point3] },
+      },
+      invalidated: false,
+      metadata: { referencedImageId: displayedId },
+    };
+    const viewportCachedStats: Record<string, unknown> = {
+      [targetId]: { Modality: null, index: null, value: null },
+    };
+    const observedValues: unknown[] = [];
+    const listener = (event: Event) => {
+      const detail = (event as CustomEvent).detail;
+      if (detail.annotation === annotation) {
+        observedValues.push(annotation.data.cachedStats[targetId].value);
+      }
+    };
+    eventTarget.addEventListener(ToolEvents.ANNOTATION_MODIFIED, listener);
+
+    try {
+      const tool = new ProbeTool();
+      tool._calculateCachedStats(
+        annotation,
+        undefined,
+        { viewport, renderingEngineId: 'test' } as never,
+        undefined,
+        false,
+        viewportCachedStats,
+        (stats) => {
+          for (const id of Object.keys(stats)) {
+            setViewportMeasurementStats(annotation, viewport, id, stats[id]);
+          }
+        }
+      );
+      const calculatedValue = (
+        viewportCachedStats[targetId] as { value?: unknown }
+      ).value;
+      expect(observedValues).toHaveLength(1);
+      expect(observedValues[0]).toBe(calculatedValue);
+      expect(observedValues[0]).not.toBe('stale-public-value');
+    } finally {
+      eventTarget.removeEventListener(ToolEvents.ANNOTATION_MODIFIED, listener);
+      fixture.cleanup();
     }
   });
 

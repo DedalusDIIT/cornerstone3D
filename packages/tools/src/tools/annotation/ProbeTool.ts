@@ -49,8 +49,12 @@ import { getPixelValueUnits } from '../../utilities/getPixelValueUnits';
 import { viewportSupportsImageSlices } from '../../utilities/viewportCapabilities';
 import { isViewportPreScaled } from '../../utilities/viewport/isViewportPreScaled';
 import {
+  getViewportMeasurementStats,
+  getViewportMeasurementStatsData,
+  invalidateViewportMeasurementStats,
   measurementSourceForTarget,
   measurementValue,
+  setViewportMeasurementStats,
 } from '../../utilities/measurementSourceForTarget';
 import { utilities as cornerstoneUtilities } from '@cornerstonejs/core';
 
@@ -528,28 +532,50 @@ class ProbeTool extends AnnotationTool {
         styleSpecifier,
       });
 
-      if (!data.cachedStats) {
-        data.cachedStats = {};
-      }
+      data.cachedStats ??= {};
+      let cachedStats = getViewportMeasurementStats(
+        annotation,
+        viewport,
+        targetId
+      ) as ProbeAnnotation['data']['cachedStats'][string] | undefined;
 
       if (
-        !data.cachedStats[targetId] ||
-        data.cachedStats[targetId].value === null
+        !cachedStats ||
+        cachedStats.value === null ||
+        annotation.invalidated
       ) {
-        data.cachedStats[targetId] = {
-          Modality: null,
-          index: null,
-          value: null,
-        };
-
+        if (annotation.invalidated) {
+          invalidateViewportMeasurementStats(annotation);
+          cachedStats = undefined;
+        }
+        const targetIdsToCalculate = annotation.invalidated
+          ? Array.from(new Set([...Object.keys(data.cachedStats), targetId]))
+          : [targetId];
+        const viewportCachedStats: Record<string, unknown> = {};
+        for (const id of targetIdsToCalculate) {
+          viewportCachedStats[id] =
+            id === targetId && cachedStats
+              ? cachedStats
+              : { Modality: null, index: null, value: null };
+        }
         this._calculateCachedStats(
           annotation,
           renderingEngine,
           enabledElement,
-          ChangeTypes.StatsUpdated
+          ChangeTypes.StatsUpdated,
+          false,
+          viewportCachedStats,
+          (calculatedStats) => {
+            for (const id of Object.keys(calculatedStats)) {
+              setViewportMeasurementStats(
+                annotation,
+                viewport,
+                id,
+                calculatedStats[id]
+              );
+            }
+          }
         );
-      } else if (annotation.invalidated) {
-        this._calculateCachedStats(annotation, renderingEngine, enabledElement);
 
         // If the invalidated data is as a result of volumeViewport manipulation
         // of the tools, we need to invalidate the related stackViewports data if
@@ -618,7 +644,12 @@ class ProbeTool extends AnnotationTool {
         continue;
       }
 
-      const textLines = this.configuration.getTextLines(data, targetId);
+      const viewportData = getViewportMeasurementStatsData(
+        annotation,
+        viewport,
+        [targetId]
+      );
+      const textLines = this.configuration.getTextLines(viewportData, targetId);
       if (textLines) {
         const textCanvasCoordinates = getTextBoxCoordsCanvas(
           [canvasCoordinates],
@@ -647,14 +678,16 @@ class ProbeTool extends AnnotationTool {
     renderingEngine,
     enabledElement,
     changeType = ChangeTypes.StatsUpdated,
-    suppressModifiedEvent = false
+    suppressModifiedEvent = false,
+    viewportCachedStats?: Record<string, unknown>,
+    publishCachedStats?: (stats: Record<string, unknown>) => void
   ) {
     const data = annotation.data;
     const { renderingEngineId, viewport } = enabledElement;
     const { element } = viewport;
 
     const worldPos = data.handles.points[0];
-    const { cachedStats } = data;
+    const cachedStats = viewportCachedStats ?? data.cachedStats;
 
     const targetIds = Object.keys(cachedStats);
 
@@ -773,6 +806,8 @@ class ProbeTool extends AnnotationTool {
 
     const invalidated = annotation.invalidated;
     annotation.invalidated = false;
+
+    publishCachedStats?.(cachedStats);
 
     // Dispatching annotation modified only if it was invalidated
     if (invalidated && !suppressModifiedEvent) {

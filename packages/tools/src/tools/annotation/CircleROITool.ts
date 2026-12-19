@@ -52,9 +52,13 @@ import { getPixelValueUnits } from '../../utilities/getPixelValueUnits';
 import { viewportSupportsImageSlices } from '../../utilities/viewportCapabilities';
 import { isViewportPreScaled } from '../../utilities/viewport/isViewportPreScaled';
 import {
+  getViewportMeasurementStats,
+  getViewportMeasurementStatsData,
+  invalidateViewportMeasurementStats,
   measurementROICalibration,
   measurementSourceForTarget,
   measurementVoxelManager,
+  setViewportMeasurementStats,
 } from '../../utilities/measurementSourceForTarget';
 import {
   getCanvasCircleCorners,
@@ -213,7 +217,7 @@ class CircleROITool extends AnnotationTool {
     super(toolProps, defaultToolProps);
 
     this._throttledCalculateCachedStats = throttle(
-      this._calculateCachedStats,
+      this._calculateCachedStatsForViewport,
       100,
       { trailing: true }
     );
@@ -778,19 +782,34 @@ class CircleROITool extends AnnotationTool {
       // from the points.  Every filtered target gets seeded here, so a single
       // (eg fusion) viewport computes the stats for all of them even when no
       // other viewport has done so.
-      if (
-        this.ensureCachedStatsTargets(data, targetIds, this.statsNeedUpdate)
-      ) {
+      const viewportCachedStats: Record<string, Record<string, unknown>> = {};
+      let needsViewportStats = false;
+      for (const targetId of targetIds) {
+        const stats = getViewportMeasurementStats(
+          annotation,
+          viewport,
+          targetId
+        ) as Record<string, unknown> | undefined;
+        if (stats === undefined) {
+          viewportCachedStats[targetId] = {};
+          needsViewportStats = true;
+        } else {
+          viewportCachedStats[targetId] = stats;
+          needsViewportStats ||= this.statsNeedUpdate(stats);
+        }
+      }
+      if (needsViewportStats && !annotation.invalidated) {
         const wasInvalidated = annotation.invalidated;
-        this._calculateCachedStats(
+        this._calculateCachedStatsForViewport(
           annotation,
           viewport,
           renderingEngine,
-          enabledElement
+          enabledElement,
+          viewportCachedStats
         );
         if (
           !wasInvalidated &&
-          targetIds.some((id) => !this.statsNeedUpdate(data.cachedStats[id]))
+          targetIds.some((id) => !this.statsNeedUpdate(data.cachedStats?.[id]))
         ) {
           triggerAnnotationModified(
             annotation,
@@ -799,15 +818,12 @@ class CircleROITool extends AnnotationTool {
           );
         }
       } else if (annotation.invalidated) {
-        // A change - recompute (throttled, so slow stats are not recomputed
-        // every frame during a drag).  Clearing stale targets and rebuilding
-        // the cumulative key set is done inside _calculateCachedStats, gated
-        // by the invalidated flag.
         this._throttledCalculateCachedStats(
           annotation,
           viewport,
           renderingEngine,
-          enabledElement
+          enabledElement,
+          viewportCachedStats
         );
         // If the invalidated data is as a result of volumeViewport manipulation
         // of the tools, we need to invalidate the related viewports data, so that
@@ -938,7 +954,15 @@ class CircleROITool extends AnnotationTool {
       renderStatus = true;
 
       if (this.configuration.calculateStats) {
-        const textLines = this.configuration.getTextLines(data, targetIds);
+        const viewportData = getViewportMeasurementStatsData(
+          annotation,
+          viewport,
+          targetIds
+        );
+        const textLines = this.configuration.getTextLines(
+          viewportData,
+          targetIds
+        );
         if (!textLines || textLines.length === 0) {
           continue;
         }
@@ -966,7 +990,8 @@ class CircleROITool extends AnnotationTool {
     annotation,
     viewport,
     _renderingEngine,
-    _enabledElement
+    _enabledElement,
+    viewportCachedStats?: Record<string, Record<string, unknown>>
   ) => {
     if (!this.configuration.calculateStats) {
       return;
@@ -987,7 +1012,8 @@ class CircleROITool extends AnnotationTool {
     const topLeftWorld = viewport.canvasToWorld(topLeftCanvas);
     const bottomRightWorld = viewport.canvasToWorld(bottomRightCanvas);
 
-    const { cachedStats } = data;
+    const cachedStats =
+      viewportCachedStats ?? (data.cachedStats as Record<string, unknown>);
     const worldRadius = vec3.distance(points[0], points[1]);
     const planeBasis = getCirclePlaneBasis(annotation.metadata);
 
@@ -1007,7 +1033,12 @@ class CircleROITool extends AnnotationTool {
       for (const key of Object.keys(cachedStats)) {
         delete cachedStats[key];
       }
-      this.ensureCachedStatsTargets(data, currentTargets);
+      for (const key of Object.keys(data.cachedStats ?? {})) {
+        delete data.cachedStats[key];
+      }
+      for (const targetId of currentTargets) {
+        cachedStats[targetId] = {};
+      }
     }
 
     const targetIds = Object.keys(cachedStats);
@@ -1243,9 +1274,12 @@ class CircleROITool extends AnnotationTool {
           storePointData: this.configuration.storePointData,
         });
         const stats = this.configuration.statsCalculator.getStatistics();
+        const previousStats = cachedStats[targetId];
 
         cachedStats[targetId] = {
-          ...cachedStats[targetId],
+          ...(previousStats && typeof previousStats === 'object'
+            ? previousStats
+            : {}),
           Modality: metadata.Modality,
           mean: stats.mean?.value,
           max: stats.max?.value,
@@ -1265,11 +1299,49 @@ class CircleROITool extends AnnotationTool {
     annotation.invalidated = false;
 
     // Dispatching annotation modified
-    if (wasInvalidated) {
+    if (wasInvalidated && !viewportCachedStats) {
       triggerAnnotationModified(annotation, element, ChangeTypes.StatsUpdated);
     }
 
     return cachedStats;
+  };
+
+  _calculateCachedStatsForViewport = (
+    annotation,
+    viewport,
+    renderingEngine,
+    enabledElement,
+    viewportCachedStats
+  ) => {
+    if (!this.configuration.calculateStats) {
+      return;
+    }
+    const wasInvalidated = annotation.invalidated;
+    if (wasInvalidated) {
+      invalidateViewportMeasurementStats(annotation);
+    }
+    this._calculateCachedStats(
+      annotation,
+      viewport,
+      renderingEngine,
+      enabledElement,
+      viewportCachedStats
+    );
+    for (const targetId of Object.keys(viewportCachedStats)) {
+      setViewportMeasurementStats(
+        annotation,
+        viewport,
+        targetId,
+        viewportCachedStats[targetId]
+      );
+    }
+    if (wasInvalidated) {
+      triggerAnnotationModified(
+        annotation,
+        viewport.element,
+        ChangeTypes.StatsUpdated
+      );
+    }
   };
 
   static hydrate = (

@@ -123,7 +123,7 @@
     "uuid": "9.0.1"
   },
   "devDependencies": {
-    "@cornerstonejs/core": "5.29.5",
+    "@cornerstonejs/core": "workspace:@dedalusdiit/cornerstone3d-core@*",
     "@cornerstonejs/metadata": "5.29.5"
   },
   "peerDependencies": {

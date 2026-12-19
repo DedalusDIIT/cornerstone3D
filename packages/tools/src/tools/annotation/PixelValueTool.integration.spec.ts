@@ -53,13 +53,13 @@ describe('PixelValueTool tool-group and render integration', () => {
     frameNumber: 2,
   };
   let element: HTMLDivElement;
-  let viewport: any;
-  let displayed: any;
-  let group: any;
+  let viewport: ReturnType<typeof createViewport>;
+  let displayed: ReturnType<typeof createDisplayed>;
+  let group: ReturnType<typeof createToolGroup>;
   let tool: PixelValueTool;
   let frames: FrameRequestCallback[];
   let release: (() => void) | undefined;
-  let engine: any;
+  let engine: { id: string; renderViewport: jest.Mock };
 
   const move = () =>
     element.dispatchEvent(
@@ -74,6 +74,34 @@ describe('PixelValueTool tool-group and render integration', () => {
     const callbacks = frames.splice(0);
     callbacks.forEach((callback) => callback(0));
   };
+  const createDisplayed = (
+    source: Parameters<typeof utilities.getImageDataMetadata>[0]
+  ) => ({
+    ...utilities.getImageDataMetadata(source),
+    metadata: { Modality: 'CT', FrameOfReferenceUID: 'for' },
+    hasPixelSpacing: true,
+    imageData: { worldToIndex: ([x, y, z]) => [x, y, z] },
+    voxelManager: { getAtIJKPoint: ([x, y]) => 40 + x + 5 * y },
+  });
+  const createViewport = () => ({
+    id: viewportId,
+    element,
+    getCurrentImageId: jest.fn(() => displayedId),
+    getCurrentImageIdIndex: () => 1,
+    getImageIds: () => [displayedId],
+    hasImageURI: () => true,
+    getImageData: () => displayed,
+    getViewReferenceId: () => `imageId:${displayedId}`,
+    getViewReference: () => ({
+      viewPlaneNormal: [0, 0, 1],
+      viewUp: [0, 1, 0],
+    }),
+    getCamera: () => ({ viewPlaneNormal: [0, 0, 1], viewUp: [0, 1, 0] }),
+    getRenderingEngine: () => engine,
+    canvasToWorld: ([x, y]) => [x, y, 0],
+    setStack: jest.fn(),
+    render: jest.fn(),
+  });
 
   beforeEach(() => {
     frames = [];
@@ -133,33 +161,9 @@ describe('PixelValueTool tool-group and render integration', () => {
     jest.spyOn(metaData, 'get').mockImplementation((type) => modules[type]);
     cache.putImageSync(dicomId, source as never);
     cache.pinImage(dicomId, 'pixel-value-test');
-    displayed = {
-      ...utilities.getImageDataMetadata(source as never),
-      metadata: { Modality: 'CT', FrameOfReferenceUID: 'for' },
-      hasPixelSpacing: true,
-      imageData: { worldToIndex: ([x, y, z]) => [x, y, z] },
-      voxelManager: { getAtIJKPoint: ([x, y]) => 40 + x + 5 * y },
-    };
+    displayed = createDisplayed(source as never);
     engine = { id: engineId, renderViewport: jest.fn() };
-    viewport = {
-      id: viewportId,
-      element,
-      getCurrentImageId: jest.fn(() => displayedId),
-      getCurrentImageIdIndex: () => 1,
-      getImageIds: () => [displayedId],
-      hasImageURI: () => true,
-      getImageData: () => displayed,
-      getViewReferenceId: () => `imageId:${displayedId}`,
-      getViewReference: () => ({
-        viewPlaneNormal: [0, 0, 1],
-        viewUp: [0, 1, 0],
-      }),
-      getCamera: () => ({ viewPlaneNormal: [0, 0, 1], viewUp: [0, 1, 0] }),
-      getRenderingEngine: () => engine,
-      canvasToWorld: ([x, y]) => [x, y, 0],
-      setStack: jest.fn(),
-      render: jest.fn(),
-    };
+    viewport = createViewport();
     const enabled = {
       viewport,
       viewportId,
@@ -178,7 +182,7 @@ describe('PixelValueTool tool-group and render integration', () => {
     group = createToolGroup(groupId);
     group.addTool(PixelValueTool.toolName);
     group.setToolActive(PixelValueTool.toolName);
-    tool = group.getToolInstance(PixelValueTool.toolName);
+    tool = group.getToolInstance(PixelValueTool.toolName) as PixelValueTool;
     group.addViewport(viewportId, engineId);
     engine.renderViewport.mockClear();
     (drawTextBox as jest.Mock).mockClear();
@@ -213,7 +217,7 @@ describe('PixelValueTool tool-group and render integration', () => {
         [13, 33],
         expect.anything()
       );
-      release = registerMeasurementImageAssociation(viewport, {
+      release = registerMeasurementImageAssociation(viewport as never, {
         displayed: { imageId: displayedId, identity },
         dicom: { imageId: dicomId, identity },
         fullFrame: true,

@@ -127,7 +127,7 @@
     "lodash.get": "4.4.2"
   },
   "devDependencies": {
-    "@cornerstonejs/core": "5.29.5",
+    "@cornerstonejs/core": "workspace:@dedalusdiit/cornerstone3d-core@*",
     "canvas": "3.2.0"
   },
   "peerDependencies": {

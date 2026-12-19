@@ -101,6 +101,23 @@ and avoid juggling unrelated branch names across the two repos.
 
 ## Local Development: Linking & Unlinking
 
+### Dedalus measurement packages
+
+The Dedalus tools and DICOM loader require the matching Dedalus core. Install
+all three under the `@cornerstonejs/*` names so they share the same core cache:
+
+```json
+{
+  "@cornerstonejs/core": "npm:@dedalusdiit/cornerstone3d-core@5.29.5-ded2",
+  "@cornerstonejs/tools": "npm:@dedalusdiit/cornerstone3d-tools@5.29.5-ded2",
+  "@cornerstonejs/dicom-image-loader": "npm:@dedalusdiit/cornerstone3d-dicom-image-loader@5.29.5-ded2"
+}
+```
+
+Verify the installed dependency tree contains only one copy of
+`@cornerstonejs/core` for these packages. Version constraints alone cannot
+guarantee the identity of an aliased package.
+
 Two scripts are provided for linking a local CS3D build into an OHIF checkout
 so you can iterate without publishing:
 

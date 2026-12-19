@@ -73,7 +73,7 @@
     "nifti-reader-js": "0.6.9"
   },
   "devDependencies": {
-    "@cornerstonejs/core": "5.29.5"
+    "@cornerstonejs/core": "workspace:@dedalusdiit/cornerstone3d-core@*"
   },
   "peerDependencies": {
     "@cornerstonejs/core": "5.29.5"

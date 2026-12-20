@@ -135,18 +135,29 @@ describe('image retention', () => {
     }
   });
 
-  it.each(['purge', 'remove', 'failed reload'])(
-    'keeps retained pixel cleanup through %s',
-    async (operation) => {
+  it.each(
+    ['purge', 'remove', 'failed reload'].flatMap((operation) => [
+      [operation, true],
+      [operation, false],
+    ])
+  )(
+    'keeps pixel cleanup through %s with initial pin %s',
+    async (operation, initiallyPinned) => {
       const cleanup = jest.fn();
       const retained = image('hq');
-      cache.pinImage('hq', 'measurement');
+      if (initiallyPinned) {
+        cache.pinImage('hq', 'measurement');
+      }
       await cache.putImageLoadObject('hq', {
         promise: Promise.resolve(retained),
         decache: cleanup,
       });
       cache.setPartialImage('hq', undefined, true);
       expect(cleanup).not.toHaveBeenCalled();
+      expect(cache.getCacheSize()).toBe(retained.sizeInBytes);
+      if (!initiallyPinned) {
+        cache.pinImage('hq', 'measurement');
+      }
 
       if (operation === 'failed reload') {
         const failedCleanup = jest.fn();

@@ -717,7 +717,12 @@ class ProbeTool extends AnnotationTool {
         viewportSupportsImageSlices(viewport) &&
         (!contentMode || contentMode === 'stack') &&
         viewport.getCurrentImageId() === targetId.slice('imageId:'.length);
-      if (targetId.startsWith('imageId:') && !isCurrentStackTarget) {
+      if (
+        targetId.startsWith('imageId:') &&
+        viewportSupportsImageSlices(viewport) &&
+        (!contentMode || contentMode === 'stack') &&
+        !isCurrentStackTarget
+      ) {
         delete cachedStats[targetId];
         continue;
       }
@@ -727,7 +732,7 @@ class ProbeTool extends AnnotationTool {
       const image =
         dicomSource?.imageData ??
         (isCurrentStackTarget
-          ? viewport.getImageData()
+          ? source?.imageData
           : this.getTargetImageData(targetId));
 
       // If image does not exists for the targetId, skip. This can be due
@@ -810,7 +815,10 @@ class ProbeTool extends AnnotationTool {
           index: ijk,
           value,
           Modality: modality,
-          modalityUnit: isQuantitative ? modalityUnit : undefined,
+          modalityUnit:
+            isQuantitative || (modality === 'US' && Array.isArray(modalityUnit))
+              ? modalityUnit
+              : undefined,
           isQuantitative,
         };
         annotation.invalidated = true;

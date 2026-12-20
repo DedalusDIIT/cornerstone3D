@@ -1350,7 +1350,6 @@ class Cache {
       this._imageGeneration++;
     }
     if (
-      !cachedImage.loaded &&
       !this.isImagePinned(imageId) &&
       cachedImage.sizeInBytes > 0 &&
       partialImage &&
@@ -1362,10 +1361,6 @@ class Cache {
     if (cachedImage.loaded) {
       cachedImage.loaded = false;
       cachedImage.imageLoadObject = null;
-      if (!this.isImagePinned(imageId)) {
-        this.incrementImageCacheSize(-cachedImage.sizeInBytes);
-        cachedImage.sizeInBytes = 0;
-      }
       cachedImage.image = partialImage || cachedImage.image;
     } else {
       if (removeImageLoadObject) {

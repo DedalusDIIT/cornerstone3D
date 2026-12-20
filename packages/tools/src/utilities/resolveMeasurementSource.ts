@@ -62,6 +62,7 @@ export interface MeasurementSource {
 type MeasurementViewport = {
   getCurrentImageId: () => string;
   getImageData: () => ImageData;
+  getCornerstoneImage?: () => Pick<Types.IImage, 'imageId'> | undefined;
 };
 
 /**
@@ -78,7 +79,10 @@ export default function resolveMeasurementSource(
   displayedImageId: string,
   association?: MeasurementImageAssociation
 ): MeasurementSource | undefined {
-  if (viewport.getCurrentImageId() !== displayedImageId) {
+  if (
+    viewport.getCurrentImageId() !== displayedImageId ||
+    viewport.getCornerstoneImage?.()?.imageId !== displayedImageId
+  ) {
     return;
   }
 

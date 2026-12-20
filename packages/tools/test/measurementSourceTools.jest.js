@@ -94,6 +94,7 @@ describe('DICOM measurement source in pixel and ROI tools', () => {
     viewport = {
       element: document.createElement('div'),
       getCurrentImageId: jest.fn(() => displayedId),
+      getCornerstoneImage: jest.fn(() => ({ imageId: displayedId })),
       getCurrentImageIdIndex: () => 1,
       getImageIds: () => [displayedId],
       hasImageURI: () => true,
@@ -166,6 +167,19 @@ describe('DICOM measurement source in pixel and ROI tools', () => {
     tool._calculateCachedStats(item, viewport, {}, {});
     return item.data.cachedStats[targetId];
   }
+
+  it.each([
+    ['Probe', () => probe([1, 1, 0])],
+    ['RectangleROI', rectangle],
+    ['CircleROI', circle],
+  ])('does not sample the wrong loaded frame in %s', (_name, calculate) => {
+    viewport.getCornerstoneImage.mockReturnValue({ imageId: 'jpeg:previous' });
+    const stats = calculate();
+    expect(stats?.value).toBeUndefined();
+    expect(stats?.mean).toBeUndefined();
+    expect(stats?.max).toBeUndefined();
+    expect(viewport.getCurrentImageId()).toBe(displayedId);
+  });
 
   it('probes a signed DICOM value with its own slope and intercept', () => {
     expect(probe([1, 1, 0])).toMatchObject({

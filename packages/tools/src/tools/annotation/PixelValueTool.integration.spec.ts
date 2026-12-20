@@ -95,6 +95,7 @@ describe('PixelValueTool tool-group and render integration', () => {
     id: viewportId,
     element,
     getCurrentImageId: jest.fn(() => displayedId),
+    getCornerstoneImage: jest.fn(() => ({ imageId: displayedId })),
     getCurrentImageIdIndex: () => 1,
     getImageIds: () => [displayedId],
     hasImageURI: () => true,
@@ -304,10 +305,17 @@ describe('PixelValueTool tool-group and render integration', () => {
       Events.MOUSE_MOVE,
       expect.any(Function)
     );
-    expect(removeGlobalListener).toHaveBeenCalledWith(
+    for (const event of [
+      Events.TOOLGROUP_VIEWPORT_ADDED,
+      Events.TOOLGROUP_VIEWPORT_REMOVED,
       CoreEnums.Events.ELEMENT_ENABLED,
-      expect.any(Function)
-    );
+      CoreEnums.Events.ELEMENT_DISABLED,
+    ]) {
+      expect(removeGlobalListener).toHaveBeenCalledWith(
+        event,
+        expect.any(Function)
+      );
+    }
     expect(unrelatedDisabled).not.toHaveBeenCalled();
     expect(otherDestroy).not.toHaveBeenCalled();
     flush();

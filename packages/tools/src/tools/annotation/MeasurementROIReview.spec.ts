@@ -6,6 +6,7 @@ import ProbeTool from './ProbeTool';
 import CircleROITool from './CircleROITool';
 import RectangleROITool from './RectangleROITool';
 import * as measurementSources from '../../utilities/measurementSourceForTarget';
+import * as calibratedUnits from '../../utilities/getCalibratedUnits';
 import type { MeasurementSource } from '../../utilities/resolveMeasurementSource';
 
 const imageId = 'test:current';
@@ -54,6 +55,7 @@ function fixture(
   const viewport = {
     element: document.createElement('div'),
     getCurrentImageId: () => imageId,
+    getCornerstoneImage: () => ({ imageId }),
     getCurrentImageIdIndex: () => 6,
     getImageIds: () => [imageId],
     hasImageURI: () => true,
@@ -92,6 +94,55 @@ function run(tool, ann, viewport) {
 }
 
 describe('measurement geometry and current stack target', () => {
+  it('keeps ECG image targets on their waveform calibration path', () => {
+    const { viewport, image } = fixture('ECG', {});
+    const tool = new ProbeTool();
+    const lookup = jest.fn<Types.IImageData, [string]>(() => image);
+    tool['getTargetImageData'] = lookup;
+    const calibrated = jest
+      .spyOn(calibratedUnits, 'getCalibratedProbeUnitsAndValue')
+      .mockReturnValue({
+        values: [0.2, 25],
+        units: ['s', 'mV'],
+        calibrationType: 'ECG Region',
+      });
+    try {
+      const stats = run(tool, annotation([[40, 20, 0]]), {
+        ...viewport,
+        getCurrentMode: () => 'ecg',
+      });
+      expect(stats).toMatchObject({
+        value: [0.2, 25],
+        modalityUnit: ['s', 'mV'],
+      });
+      expect(lookup).toHaveBeenCalledWith(target);
+      expect(calibrated).toHaveBeenCalled();
+    } finally {
+      calibrated.mockRestore();
+    }
+  });
+
+  it('preserves ultrasound spectrum axis units for nonquantitative display pixels', () => {
+    const { viewport } = fixture('US');
+    const calibrated = jest
+      .spyOn(calibratedUnits, 'getCalibratedProbeUnitsAndValue')
+      .mockReturnValue({
+        values: [0.2, 25],
+        units: ['s', 'cm/s'],
+        calibrationType: 'US Region',
+      });
+    try {
+      const stats = run(new ProbeTool(), annotation([[40, 20, 0]]), viewport);
+      expect(stats).toMatchObject({
+        value: [0.2, 25],
+        modalityUnit: ['s', 'cm/s'],
+        isQuantitative: false,
+      });
+    } finally {
+      calibrated.mockRestore();
+    }
+  });
+
   it.each([ProbeTool, CircleROITool, RectangleROITool])(
     'marks displayed fallback nonquantitative and retained DICOM quantitative in %p',
     (Tool) => {

@@ -97,9 +97,15 @@ describe('loadMeasurementImageFromPart10', () => {
       {}
     );
     expect(image.imageId).toBe(measurementImageId);
-    expect((image as DICOMLoaderIImage).data.string('x00080018')).toBe(
-      identity.sopInstanceUID
-    );
+    expect((image as DICOMLoaderIImage).data).toBeUndefined();
+    expect(
+      metaData.get('generalImageModule', measurementImageId).sopInstanceUID
+    ).toBe(identity.sopInstanceUID);
+    const retainedFrame = (createImage as jest.Mock).mock
+      .calls[0][1] as Uint8Array;
+    expect(retainedFrame.buffer.byteLength).toBe(expectedPixelData.byteLength);
+    expect(retainedFrame.buffer).not.toBe(bytes.buffer);
+    expect(image.sizeInBytes).toBe(4);
     expect(cache.getImage(measurementImageId)).toBe(image);
     expect(cache.isImagePinned(measurementImageId)).toBe(true);
   });
@@ -371,22 +377,37 @@ describe('loadMeasurementImageFromPart10', () => {
     }
   );
 
-  it('accounts for retained dataset bytes in cache admission and releases them on eviction', async () => {
+  it('accounts only for detached frame pixels and releases them on eviction', async () => {
     const bytes = getFixtureBytes();
     const before = cache.getCacheSize();
     mockDecodedImage();
     const image = await request(measurementImageId, bytes).promise;
-    expect(image.sizeInBytes).toBe(4 + bytes.byteLength);
+    expect(image.sizeInBytes).toBe(4);
+    expect((image as DICOMLoaderIImage).data).toBeUndefined();
     expect(cache.getCacheSize()).toBe(before + image.sizeInBytes);
     cache.removeImageLoadObject(measurementImageId);
     expect(cache.getCacheSize()).toBe(before);
   });
 
-  it('rejects admission when only the decoded pixels fit in the cache', async () => {
+  it('admits a frame when only its decoded pixels fit in the cache', async () => {
     const maxSize = cache.getMaxCacheSize();
     const bytes = getFixtureBytes();
     mockDecodedImage();
-    cache.setMaxCacheSize(bytes.byteLength + 3);
+    cache.setMaxCacheSize(4);
+    try {
+      const image = await request(measurementImageId, bytes).promise;
+      expect(image.sizeInBytes).toBe(4);
+      expect(cache.getImage(measurementImageId)).toBe(image);
+    } finally {
+      cache.setMaxCacheSize(maxSize);
+    }
+  });
+
+  it('rejects admission when the decoded frame itself exceeds the cache limit', async () => {
+    const maxSize = cache.getMaxCacheSize();
+    const bytes = getFixtureBytes();
+    mockDecodedImage();
+    cache.setMaxCacheSize(3);
     try {
       await expect(request(measurementImageId, bytes).promise).rejects.toThrow(
         /cache admission failed/i

@@ -225,9 +225,9 @@ class PixelValueTool extends ProbeTool {
       undefined,
       true
     );
-    const { value, modalityUnit, Modality } = annotation.data.cachedStats[
+    const { value, modalityUnit, Modality } = (annotation.data.cachedStats[
       targetId
-    ] as {
+    ] ?? {}) as {
       value?: number;
       modalityUnit?: string;
       Modality?: string;

@@ -106,6 +106,16 @@ describe('PixelValueTool transient interactions', () => {
     jest.restoreAllMocks();
   });
 
+  it('hides the readout when an empty stack calculation deletes the target stats', () => {
+    targetId.mockReturnValue('imageId:undefined');
+    calculate.mockImplementation((annotation) => {
+      delete annotation.data.cachedStats['imageId:undefined'];
+    });
+    fire(element, Events.MOUSE_MOVE);
+    expect(render()).toBe(false);
+    expect(drawTextBox).not.toHaveBeenCalled();
+  });
+
   it('updates on mouse hover and drag, calculates at the cursor and never creates an annotation', () => {
     expect(render()).toBe(false);
     fire(element, Events.MOUSE_MOVE);

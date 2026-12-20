@@ -170,6 +170,7 @@ function createFixture(
     id: 'viewport:ultrasound-measurement',
     element: document.createElement('div'),
     getCurrentImageId: () => displayedId,
+    getCornerstoneImage: () => ({ imageId: displayedId }),
     getCurrentImageIdIndex: () => 0,
     getImageIds: () => [displayedId],
     hasImageURI: () => true,
@@ -397,7 +398,12 @@ describe('measurementSourceForTarget ultrasound full-frame source', () => {
   it('adopts complete imported stats at the current revision and invalidates only on later changes', () => {
     const fixture = createFixture();
     const viewport = fixture.viewport as unknown as Types.IViewport;
-    const stats = { index: [0, 0, 0], value: 12, modalityUnit: 'HU' };
+    const stats = {
+      index: [0, 0, 0],
+      value: 12,
+      modalityUnit: 'HU',
+      isQuantitative: true,
+    };
     const annotation = {
       data: { cachedStats: { [targetId]: stats } },
       metadata: { toolName: 'Probe' },
@@ -415,6 +421,62 @@ describe('measurementSourceForTarget ultrasound full-frame source', () => {
       expect(
         getViewportMeasurementStats(annotation, viewport, targetId)
       ).toBeUndefined();
+    } finally {
+      fixture.cleanup();
+    }
+  });
+
+  it.each([
+    ['Probe', { index: [0, 0, 0], value: 12 }],
+    ['CircleROI', { area: 2, mean: 12, stdDev: 0, max: 12 }],
+    ['RectangleROI', { area: 2, mean: 12, stdDev: 0, max: 12 }],
+  ])(
+    'does not adopt complete unmarked legacy %s statistics',
+    (toolName, stats) => {
+      const fixture = createFixture();
+      const viewport = fixture.viewport as unknown as Types.IViewport;
+      const annotation = {
+        data: { cachedStats: { [targetId]: stats } },
+        metadata: { toolName },
+      };
+      try {
+        expect(
+          getViewportMeasurementStats(annotation, viewport, targetId)
+        ).toBeUndefined();
+        expect(
+          getViewportMeasurementStatsData(annotation, viewport, [targetId])
+            .cachedStats
+        ).toEqual({});
+        expect(annotation.data.cachedStats[targetId]).toBe(stats);
+      } finally {
+        fixture.cleanup();
+      }
+    }
+  );
+
+  it('rejects pre-edit numbers even before the render sidecar has been invalidated', () => {
+    const fixture = createFixture();
+    const viewport = fixture.viewport as unknown as Types.IViewport;
+    const annotation = {
+      invalidated: false,
+      data: { cachedStats: {} },
+      metadata: { toolName: 'Probe' },
+    };
+    try {
+      setViewportMeasurementStats(annotation, viewport, targetId, {
+        index: [0, 0, 0],
+        value: 12,
+        isQuantitative: true,
+      });
+      expect(
+        getViewportMeasurementStatsData(annotation, viewport, [targetId])
+          .cachedStats[targetId]
+      ).toBeDefined();
+      annotation.invalidated = true;
+      expect(
+        getViewportMeasurementStatsData(annotation, viewport, [targetId])
+          .cachedStats
+      ).toEqual({});
     } finally {
       fixture.cleanup();
     }

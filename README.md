@@ -117,15 +117,20 @@ all three under the `@cornerstonejs/*` names so they share the same core cache:
 Verify the installed dependency tree contains only one copy of
 `@cornerstonejs/core` for these packages. Version constraints alone cannot
 guarantee the identity of an aliased package.
+These changes are limited to core, tools and DICOM image loader. Metadata and SR
+adapters remain unchanged dependencies; no additional fork packages are published.
 
 Measurement statistics are isolated by viewport and measurement-source revision.
 Cache admission, removal and first/last pin transitions refresh associated targets,
 including associations registered before loading completes. Associations are indexed
 by displayed and DICOM image ID; cache events also invalidate measured offscreen
 frames without redrawing a different current frame.
-Complete imported SR statistics remain usable until the viewport's source changes.
-Imports are stamped at the current revision, even if loading or registration
-occurred before import.
+Complete imported SR statistics with explicit `isQuantitative: true` provenance
+remain usable until the viewport's source changes. The application's import
+integration must supply that provenance; unmarked legacy stack statistics must
+be recalculated.
+Verified imports are stamped at the current revision, even if loading or
+registration occurred before import.
 The legacy `annotation.data.cachedStats` shape is preserved, but represents the last
 calculated viewport. A viewport-specific export must select its data explicitly:
 
@@ -136,8 +141,10 @@ const data = tools.utilities.getViewportMeasurementStatsData(
   viewport,
   [targetId]
 );
-if (annotation.invalidated || !data.cachedStats[targetId]) {
-  throw new Error('Calculate current viewport measurement statistics before export');
+if (!data.cachedStats[targetId]) {
+  throw new Error(
+    'Calculate current viewport measurement statistics before export'
+  );
 }
 const exportAnnotation = { ...annotation, data };
 ```
@@ -145,18 +152,25 @@ const exportAnnotation = { ...annotation, data };
 Pass that snapshot, not the shared annotation, to the exporter. Source registration,
 release and cache changes invalidate stale entries; the selector omits missing,
 stale or incomplete statistics rather than returning another viewport's values.
+An invalidated annotation is rejected before rendering or recalculation, so
+pre-edit numbers cannot be exported with updated handles.
 Probe exports require finite values, and circle/rectangle exports require finite
 area, mean, standard deviation and maximum statistics.
 Display-only intensity statistics are marked `isQuantitative: false` and omitted
 from quantitative exports. Screen rendering uses
 `getViewportMeasurementRenderStatsData` instead: it preserves available ROI geometry
 and approximate display readouts without treating them as quantitative DICOM values.
+Callers must use the selector before quantitative export. Changes to direct SR
+adapter behavior, including calibrated ellipse perimeter export, are outside
+this three-package scope.
 
 Pixel Value, Probe and circle/rectangle ROI tools never infer quantitative HU from
 a grayscale rendered image alone. They require a validated DICOM measurement source
 or decoded, quantitatively scaled DICOM display pixels whose buffer is the one
 actually sampled. MR frames with no linear transform use raw DICOM values; partial
-or malformed transforms and modality LUTs remain unsupported. Declared CT Rescale
+or malformed transforms and modality LUTs remain unsupported, including incomplete
+MR and ultrasound transforms whose missing components must not be filled in.
+Declared CT Rescale
 Type units take precedence over the HU default; an explicitly unspecified type has
 no unit label.
 Active Pixel Value tools detach on group destruction and automatically reattach
@@ -167,14 +181,25 @@ Public color converters at the package root and `imageLoader` entry point keep
 their promise-returning API. Internal conversion helpers are synchronous, and
 decode/conversion errors reject the image load rather than leaving it pending.
 Retained cache images keep their cleanup owner independently of progressive
-load objects until replacement or removal. Shrinking replacements count the bytes
+load objects until replacement or removal, even when pinning happens after the
+progressive reload begins. Shrinking replacements count the bytes
 they release, including after the cache limit is reduced.
 
 Part 10 measurement loading validates the entire rescale Decimal String rather
 than accepting a numeric prefix. Decaching a pending measurement load permits an
-immediate retry without letting stale work remove the retry's metadata. DICOMweb
-frame-resource URLs remain intact while whole-instance extraction retains their
-selected frame.
+immediate retry without letting stale work remove the retry's metadata. Only the
+decoded frame and extracted metadata remain cached; measurement images do not
+retain a full Part 10 dataset in `image.data`. Decoder input is detached from the
+full instance buffer and pending byte copies are released after admission.
+Part 10 loaders retrieve the base instance URL while retaining the URL-selected
+frame index, and reject selectors outside the instance's frame count. This path
+supports full Part 10 instances, not prefetched single-frame resource responses
+cached under a shared instance key. Frame-like text in query values or fragments
+is not a frame selector in the loader's URL parser.
+Stack measurements wait until `getCornerstoneImage().imageId` matches the requested
+frame, rather than sampling an image left over from an in-flight scroll. ECG keeps
+its waveform calibration path, and ultrasound spectrum coordinate units remain
+visible even when pixel intensities are display-only.
 
 Two scripts are provided for linking a local CS3D build into an OHIF checkout
 so you can iterate without publishing:
@@ -191,17 +216,17 @@ This replaces the installed `@cornerstonejs/*` packages inside OHIF's
 `node_modules` with symlinks pointing to the local CS3D build output. The
 following packages are linked:
 
-| Package | Local path |
-|---------|-----------|
-| `@cornerstonejs/adapters` | `packages/adapters` |
-| `@cornerstonejs/ai` | `packages/ai` |
-| `@cornerstonejs/core` | `packages/core` |
-| `@cornerstonejs/dicom-image-loader` | `packages/dicomImageLoader` |
-| `@cornerstonejs/labelmap-interpolation` | `packages/labelmap-interpolation` |
-| `@cornerstonejs/metadata` | `packages/metadata` |
-| `@cornerstonejs/nifti-volume-loader` | `packages/nifti-volume-loader` |
+| Package                                   | Local path                          |
+| ----------------------------------------- | ----------------------------------- |
+| `@cornerstonejs/adapters`                 | `packages/adapters`                 |
+| `@cornerstonejs/ai`                       | `packages/ai`                       |
+| `@cornerstonejs/core`                     | `packages/core`                     |
+| `@cornerstonejs/dicom-image-loader`       | `packages/dicomImageLoader`         |
+| `@cornerstonejs/labelmap-interpolation`   | `packages/labelmap-interpolation`   |
+| `@cornerstonejs/metadata`                 | `packages/metadata`                 |
+| `@cornerstonejs/nifti-volume-loader`      | `packages/nifti-volume-loader`      |
 | `@cornerstonejs/polymorphic-segmentation` | `packages/polymorphic-segmentation` |
-| `@cornerstonejs/tools` | `packages/tools` |
+| `@cornerstonejs/tools`                    | `packages/tools`                    |
 
 After linking, start OHIF's dev server (`pnpm run dev`) and any
 changes you make in CS3D (after rebuilding) will be reflected immediately.

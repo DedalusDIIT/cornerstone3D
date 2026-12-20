@@ -205,7 +205,7 @@ function loadMeasurementImageFromPart10(
   identity: MeasurementImageIdentity,
   options: DICOMLoaderImageOptions = {}
 ): Types.IImageLoadObject {
-  let bytes: Uint8Array;
+  let bytes: Uint8Array | undefined;
   try {
     if (
       !measurementImageId ||
@@ -286,11 +286,11 @@ function loadMeasurementImageFromPart10(
       throw new Error('Requested frame is outside the Part 10 instance');
     }
 
-    const pixelData = getMeasurementPixelData(
+    const framePixelData = getMeasurementPixelData(
       dataSet,
       identity.frameNumber - 1
     );
-    if (!pixelData?.length) {
+    if (!framePixelData?.length) {
       throw new Error(
         'Requested frame has no pixel data in supplied Part 10 bytes'
       );
@@ -307,27 +307,31 @@ function loadMeasurementImageFromPart10(
     );
     const image = (await createImage(
       measurementImageId,
-      pixelData,
+      // Native decoders may retain their input buffer; never give them a
+      // view into the full multiframe instance.
+      framePixelData.slice(),
       transferSyntax,
       { ...options }
     )) as DICOMLoaderIImage;
 
     image.imageId = measurementImageId;
-    // Match the loader's scaling defaults for a partial transform, while
-    // keeping a wholly absent transform unknown to the measurement resolver.
     const modality = metaData.get('modalityLutModule', measurementImageId);
+    const series = metaData.get('generalSeriesModule', measurementImageId);
+    const preserveOptionalTransform = ['MR', 'US'].includes(series?.modality);
     const hasRescale =
       modality?.rescaleSlope !== undefined ||
       modality?.rescaleIntercept !== undefined;
-    image.slope = hasRescale ? (modality.rescaleSlope ?? 1) : undefined;
-    image.intercept = hasRescale ? (modality.rescaleIntercept ?? 0) : undefined;
-    image.data = dataSet;
-    // Account for the retained Part 10 copy and, if distinct, the parser's
-    // inflated backing buffer as well as the decoded pixel allocation.
-    image.sizeInBytes += bytes.buffer.byteLength;
-    if (dataSet.byteArray.buffer !== bytes.buffer) {
-      image.sizeInBytes += dataSet.byteArray.buffer.byteLength;
-    }
+    image.slope = preserveOptionalTransform
+      ? modality?.rescaleSlope
+      : hasRescale
+        ? (modality.rescaleSlope ?? 1)
+        : undefined;
+    image.intercept = preserveOptionalTransform
+      ? modality?.rescaleIntercept
+      : hasRescale
+        ? (modality.rescaleIntercept ?? 0)
+        : undefined;
+    image.data = undefined;
     image.transferSyntaxUID = transferSyntax;
     image.imageQualityStatus = ImageQualityStatus.FULL_RESOLUTION;
     image.loadTimeInMS = Date.now() - start;
@@ -371,6 +375,7 @@ function loadMeasurementImageFromPart10(
     ) {
       pendingMeasurementLoads.delete(measurementImageId);
     }
+    bytes = undefined;
   };
   loadObject.promise.then(removePending, removePending);
 
@@ -573,6 +578,7 @@ function loadImageFromNaturalizedMetadata(
     parsedImageId.pixelDataFrame ??
     parsedImageId.frameResourcePixelDataFrame ??
     0;
+  const baseImageId = `${parsedImageId.scheme}:${parsedImageId.url}`;
 
   const promise = (async (): Promise<DICOMLoaderIImage> => {
     const start = Date.now();
@@ -586,7 +592,7 @@ function loadImageFromNaturalizedMetadata(
       }
     );
 
-    let natural = metaData.get(NATURALIZED, imageId);
+    let natural = metaData.get(NATURALIZED, baseImageId);
     if (!natural) {
       log.info(
         '[dicomImageLoader/wadouri] loadImageFromNaturalizedMetadata: no NATURALIZED metadata, attempting to fetch and populate',
@@ -603,24 +609,25 @@ function loadImageFromNaturalizedMetadata(
         | { arrayBuffer: ArrayBuffer };
       const arrayBuffer =
         result instanceof ArrayBuffer ? result : result.arrayBuffer;
-      // Store NATURALIZED under base imageId (no ?frame=) so registration happens once per URL
-      const baseImageId = `${parsedImageId.scheme}:${parsedImageId.url}`;
-      await addDicomPart10Instance(baseImageId, arrayBuffer);
-      natural = metaData.get(NATURALIZED, imageId);
+      natural = await addDicomPart10Instance(baseImageId, arrayBuffer);
     }
 
     const loadEnd = Date.now();
 
-    // A frame-resource response may contain a single-frame Part 10 object.
-    // A prefetched whole instance, however, needs the original selector.
-    const frameIndex =
-      parsedImageId.frameResourcePixelDataFrame !== undefined &&
-      Number(natural?.NumberOfFrames ?? 1) === 1
-        ? 0
-        : requestedFrameIndex;
+    const numberOfFrames = Number(natural?.NumberOfFrames ?? 1);
+    if (
+      !Number.isSafeInteger(numberOfFrames) ||
+      numberOfFrames < 1 ||
+      requestedFrameIndex >= numberOfFrames
+    ) {
+      throw new Error(
+        `loadImageFromNaturalizedMetadata: frame ${requestedFrameIndex + 1} is outside the Part 10 instance (${numberOfFrames} frames)`
+      );
+    }
+    const frameIndex = requestedFrameIndex;
     const frameData = metaData.getTyped(
       MetadataEnums.MetadataModules.COMPRESSED_FRAME_DATA,
-      imageId,
+      baseImageId,
       { frameIndex }
     );
     if (!frameData) {

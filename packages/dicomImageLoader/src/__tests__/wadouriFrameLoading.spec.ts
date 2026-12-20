@@ -48,12 +48,12 @@ afterEach(() => {
   jest.resetAllMocks();
 });
 
-it('retains the frame-resource URL and exposes its selector separately from legacy indexing', () => {
+it('retrieves the base Part 10 instance and preserves the frame selector for both loaders', () => {
   expect(parseImageId(imageId)).toMatchObject({
     scheme: 'dicomweb',
-    url: 'https://example.test/studies/1/series/2/instances/3/frames/2?accept=application%2Fdicom',
-    frame: undefined,
-    pixelDataFrame: undefined,
+    url: 'https://example.test/studies/1/series/2/instances/3?accept=application%2Fdicom',
+    frame: 2,
+    pixelDataFrame: 1,
     frameResourcePixelDataFrame: 1,
   });
   expect(
@@ -63,6 +63,33 @@ it('retains the frame-resource URL and exposes its selector separately from lega
     frame: 2,
     pixelDataFrame: 1,
   });
+});
+
+it.each(['?redirect=/frames/2', '#/frames/2', '?note=frame%3D2'])(
+  'does not treat a query value or fragment as a frame selector: %s',
+  (suffix) => {
+    expect(parseImageId(`${base}${suffix}`)).toMatchObject({
+      url: `${base.slice('dicomweb:'.length)}${suffix}`,
+      frame: undefined,
+      pixelDataFrame: undefined,
+    });
+    expect(
+      parseImageId(`${base}${suffix}`).frameResourcePixelDataFrame
+    ).toBeUndefined();
+  }
+);
+
+it('preserves unrelated query values while decoding escaped frame query selectors', () => {
+  expect(
+    parseImageId(`${base}?accept=application%2Fdicom&Fr%61me=%32&extra=a%2Fb`)
+  ).toMatchObject({
+    url: `${base.slice('dicomweb:'.length)}?accept=application%2Fdicom&extra=a%2Fb`,
+    frame: 2,
+    pixelDataFrame: 1,
+  });
+  expect(() => parseImageId(`${base}/frames/2?frame=3`)).toThrow(
+    'Conflicting imageId frame selectors'
+  );
 });
 
 it('extracts frame two from a prefetched naturalized whole instance without fetching', async () => {
@@ -81,23 +108,55 @@ it('extracts frame two from a prefetched naturalized whole instance without fetc
   );
 });
 
-it('fetches the unchanged frame resource and decodes its single-frame Part 10 at index zero', async () => {
+it('uses matching naturalized base metadata for encoded query frame selectors', async () => {
+  setCacheData(naturalized, `${base}?accept=application%2Fdicom`, {
+    NumberOfFrames: 2,
+    TransferSyntaxUID: '1.2.840.10008.1.2.1',
+    PixelData: [new Uint8Array([11, 12]), new Uint8Array([21, 22])],
+  });
+  const selected = `${base}?accept=application%2Fdicom&Fr%61me=%32`;
+  await loadImageFromNaturalizedMetadata(selected).promise;
+  expect(xhrRequest).not.toHaveBeenCalled();
+  expect(createImage).toHaveBeenCalledWith(
+    selected,
+    new Uint8Array([21, 22]),
+    '1.2.840.10008.1.2.1',
+    {}
+  );
+});
+
+it('fetches the base instance URL, not RetrieveFrames, for Part 10 decoding', async () => {
   const bytes = fixture();
+  const firstFrameId = imageId.replace('/frames/2', '/frames/1');
   (xhrRequest as jest.Mock).mockResolvedValue(bytes.buffer);
 
-  await loadImageFromNaturalizedMetadata(imageId).promise;
+  await loadImageFromNaturalizedMetadata(firstFrameId).promise;
 
   expect(xhrRequest).toHaveBeenCalledWith(
-    imageId.slice('dicomweb:'.length),
-    imageId
+    `${base.slice('dicomweb:'.length)}?accept=application%2Fdicom`,
+    firstFrameId
   );
   expect(createImage).toHaveBeenCalledWith(
-    imageId,
+    firstFrameId,
     expect.any(Uint8Array),
     '1.2.840.10008.1.2.1',
     {}
   );
   expect((createImage as jest.Mock).mock.calls[0][1].length).toBeGreaterThan(0);
+});
+
+it('rejects a selector outside a cached full instance instead of reusing frame one', async () => {
+  setCacheData(naturalized, `${base}?accept=application%2Fdicom`, {
+    NumberOfFrames: 1,
+    TransferSyntaxUID: '1.2.840.10008.1.2.1',
+    PixelData: [new Uint8Array([11, 12])],
+  });
+
+  await expect(
+    loadImageFromNaturalizedMetadata(imageId).promise
+  ).rejects.toThrow(/outside the Part 10 instance/);
+  expect(xhrRequest).not.toHaveBeenCalled();
+  expect(createImage).not.toHaveBeenCalled();
 });
 
 it('rejects legacy dataset processing and callback errors instead of leaving loads pending', async () => {

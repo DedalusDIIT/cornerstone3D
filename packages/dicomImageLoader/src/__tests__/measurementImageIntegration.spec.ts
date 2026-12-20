@@ -95,7 +95,8 @@ function part10(
   omitRescale?: 'slope' | 'intercept',
   selectedSlope = '2',
   ultrasound = false,
-  selectedIntercept = '-1024'
+  selectedIntercept = '-1024',
+  modality = ultrasound ? 'US' : 'CT'
 ): Uint8Array {
   const transform = (slope: string, intercept: string) =>
     sequence('00289145', [
@@ -136,7 +137,7 @@ function part10(
       element('00020010', 'UI', '1.2.840.10008.1.2.1'),
       element('00080016', 'UI', '1.2.840.10008.5.1.4.1.1.2.1'),
       element('00080018', 'UI', identity.sopInstanceUID),
-      element('00080060', 'CS', ultrasound ? 'US' : 'CT'),
+      element('00080060', 'CS', modality),
       element('0020000d', 'UI', identity.studyInstanceUID),
       element('0020000e', 'UI', identity.seriesInstanceUID),
       element('00200052', 'UI', '1.2.4'),
@@ -269,6 +270,10 @@ describe('Part 10 measurement image real decode and resolver integration', () =>
       ).promise;
       expect(image.imageId).toBe(measurementId);
       expect(image.imageFrame.imageId).toBe(measurementId);
+      const decodedPixels = image.getPixelData();
+      expect(decodedPixels.buffer.byteLength).toBe(decodedPixels.byteLength);
+      expect(image.sizeInBytes).toBe(decodedPixels.byteLength);
+      expect(image.data).toBeUndefined();
       expect(Array.from(image.getPixelData())).toEqual([
         -1224, -1004, -984, -624,
       ]);
@@ -311,6 +316,7 @@ describe('Part 10 measurement image real decode and resolver integration', () =>
       const result = resolveMeasurementSource(
         {
           getCurrentImageId: () => sourceId,
+          getCornerstoneImage: () => ({ imageId: sourceId }),
           getImageData: () => displayedData as unknown as Types.IImageData,
         },
         sourceId,
@@ -389,6 +395,7 @@ describe('Part 10 measurement image real decode and resolver integration', () =>
       const viewport = {
         element: document.createElement('div'),
         getCurrentImageId: jest.fn(() => displayedId),
+        getCornerstoneImage: () => ({ imageId: displayedId }),
         getCurrentImageIdIndex: () => 1,
         getImageIds: () => [displayedId],
         hasImageURI: () => true,
@@ -477,6 +484,7 @@ describe('Part 10 measurement image real decode and resolver integration', () =>
     const result = resolveMeasurementSource(
       {
         getCurrentImageId: () => sourceId,
+        getCornerstoneImage: () => ({ imageId: sourceId }),
         getImageData: () =>
           ({
             metadata: { Modality: 'CT' },
@@ -494,6 +502,51 @@ describe('Part 10 measurement image real decode and resolver integration', () =>
       fallbackReason: 'incomplete-source',
     });
   });
+
+  it.each([
+    ['MR', 'slope'],
+    ['MR', 'intercept'],
+    ['US', 'slope'],
+    ['US', 'intercept'],
+  ] as const)(
+    'preserves the incomplete %s rescale %s for source validation',
+    async (modality, missing) => {
+      const image = await loadMeasurementImageFromPart10(
+        measurementId,
+        part10(true, true, missing, '2', false, '-1024', modality),
+        { sourceImageId: sourceId, ...identity }
+      ).promise;
+      expect(image.slope).toBe(missing === 'slope' ? undefined : 2);
+      expect(image.intercept).toBe(missing === 'intercept' ? undefined : -1024);
+      const displayed = {
+        ...utilities.getImageDataMetadata(image),
+        metadata: { Modality: modality, FrameOfReferenceUID: '1.2.4' },
+      };
+      const viewport = {
+        getCurrentImageId: () => sourceId,
+        getCornerstoneImage: () => ({ imageId: sourceId }),
+        getCurrentImageIdIndex: () => 1,
+        getImageIds: () => [sourceId],
+        hasImageURI: () => true,
+        getImageData: () => displayed,
+      } as unknown as Types.IViewport;
+      const unregister = registerMeasurementImageAssociation(viewport, {
+        fullFrame: true,
+        displayed: { imageId: sourceId, identity },
+        dicom: { imageId: measurementId, identity },
+      });
+      try {
+        expect(
+          measurementSourceForTarget(viewport, `imageId:${sourceId}`)
+        ).toMatchObject({
+          kind: 'displayed',
+          fallbackReason: 'unsupported-scaling',
+        });
+      } finally {
+        unregister();
+      }
+    }
+  );
 
   it('does not manufacture absent rescale attributes from rendering defaults', async () => {
     const image = await loadMeasurementImageFromPart10(
@@ -538,6 +591,7 @@ describe('Part 10 measurement image real decode and resolver integration', () =>
       };
       const viewport = {
         getCurrentImageId: () => sourceId,
+        getCornerstoneImage: () => ({ imageId: sourceId }),
         getCurrentImageIdIndex: () => 1,
         getImageIds: () => [sourceId],
         hasImageURI: () => true,

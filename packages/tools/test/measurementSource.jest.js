@@ -74,6 +74,7 @@ describe('measurement source resolution', () => {
     };
     viewport = {
       getCurrentImageId: jest.fn(() => displayedId),
+      getCornerstoneImage: jest.fn(() => ({ imageId: displayedId })),
       getImageData: jest.fn(() => displayedData),
       setStack: jest.fn(),
       render: jest.fn(),
@@ -114,9 +115,19 @@ describe('measurement source resolution', () => {
     expect(viewport.render).not.toHaveBeenCalled();
   });
 
+  it('does not resolve either source while the requested frame differs from the loaded image', () => {
+    viewport.getCornerstoneImage.mockReturnValue({ imageId: 'jpeg:previous' });
+    expect(
+      resolveMeasurementSource(viewport, displayedId, association)
+    ).toBeUndefined();
+    expect(resolveMeasurementSource(viewport, displayedId)).toBeUndefined();
+    expect(viewport.getImageData).not.toHaveBeenCalled();
+  });
+
   it('accepts an opaque displayed ID for a later explicitly qualified DICOM frame', () => {
     const opaqueId = 'displayed:opaque';
     viewport.getCurrentImageId.mockReturnValue(opaqueId);
+    viewport.getCornerstoneImage.mockReturnValue({ imageId: opaqueId });
     association.displayed.imageId = opaqueId;
     expect(resolveMeasurementSource(viewport, opaqueId, association).kind).toBe(
       'dicom'
@@ -127,6 +138,9 @@ describe('measurement source resolution', () => {
     ).toBe('identity-mismatch');
     association.displayed.imageId = `${opaqueId}?frame=3`;
     viewport.getCurrentImageId.mockReturnValue(association.displayed.imageId);
+    viewport.getCornerstoneImage.mockReturnValue({
+      imageId: association.displayed.imageId,
+    });
     association.dicom.imageId = dicomId;
     expect(
       resolveMeasurementSource(

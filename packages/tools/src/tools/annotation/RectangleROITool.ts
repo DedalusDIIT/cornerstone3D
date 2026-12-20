@@ -923,7 +923,7 @@ class RectangleROITool extends AnnotationTool {
       const image =
         dicomSource?.imageData ??
         (isCurrentStackTarget
-          ? viewport.getImageData()
+          ? source?.imageData
           : this.getTargetImageData(targetId));
 
       // If image does not exists for the targetId, skip. This can be due

@@ -266,6 +266,8 @@ export function getViewportMeasurementStats(
   const canAdoptUnownedStats =
     !targetId.startsWith('imageId:') ||
     (isRecognizedMeasurementStats(publicStats, annotation.metadata?.toolName) &&
+      'isQuantitative' in publicStats &&
+      publicStats.isQuantitative === true &&
       isCompleteMeasurementStats(publicStats, annotation.metadata?.toolName));
   if (
     publicStats !== undefined &&
@@ -321,11 +323,18 @@ export function invalidateViewportMeasurementStats(annotation: object): void {
 export function getViewportMeasurementStatsData<
   TData extends { cachedStats?: Record<string, unknown> },
 >(
-  annotation: { data: TData; metadata?: { toolName?: string } },
+  annotation: {
+    data: TData;
+    metadata?: { toolName?: string };
+    invalidated?: boolean;
+  },
   viewport: Types.IViewport,
   targetIds: string[]
 ): TData {
   const cachedStats: Record<string, unknown> = {};
+  if (annotation.invalidated) {
+    return { ...annotation.data, cachedStats } as TData;
+  }
   for (const targetId of targetIds) {
     const stats = getViewportMeasurementStats(annotation, viewport, targetId);
     if (isCompleteMeasurementStats(stats, annotation.metadata?.toolName)) {
@@ -356,7 +365,7 @@ export function getViewportMeasurementRenderStatsData<
 function isRecognizedMeasurementStats(
   stats: unknown,
   toolName?: string
-): boolean {
+): stats is Record<string, unknown> {
   return (
     !!stats &&
     typeof stats === 'object' &&

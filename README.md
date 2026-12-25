@@ -99,40 +99,38 @@ and avoid juggling unrelated branch names across the two repos.
 > [OHIF Viewer README — Cornerstone3D Integration Testing](https://github.com/OHIF/Viewers#cornerstone3d-integration-testing)
 > for details on the OHIF side.
 
-## Local Development: Linking & Unlinking
+## Dedalus measurement integration
 
-### Dedalus measurement packages
+### Package setup
 
-The Dedalus tools and DICOM loader require the matching Dedalus core. Install
-all three under the `@cornerstonejs/*` names so they share the same core cache:
+Install matching Dedalus versions of core, tools and the DICOM image loader
+under their `@cornerstonejs/*` names:
 
 ```json
 {
-  "@cornerstonejs/core": "npm:@dedalusdiit/cornerstone3d-core@5.29.5-ded2.0.1",
-  "@cornerstonejs/tools": "npm:@dedalusdiit/cornerstone3d-tools@5.29.5-ded2.0.1",
-  "@cornerstonejs/dicom-image-loader": "npm:@dedalusdiit/cornerstone3d-dicom-image-loader@5.29.5-ded2.0.1"
+  "@cornerstonejs/core": "npm:@dedalusdiit/cornerstone3d-core@5.29.5-ded2.0.2",
+  "@cornerstonejs/tools": "npm:@dedalusdiit/cornerstone3d-tools@5.29.5-ded2.0.2",
+  "@cornerstonejs/dicom-image-loader": "npm:@dedalusdiit/cornerstone3d-dicom-image-loader@5.29.5-ded2.0.2"
 }
 ```
 
-Verify the installed dependency tree contains only one copy of
-`@cornerstonejs/core` for these packages. Version constraints alone cannot
-guarantee the identity of an aliased package.
-These changes are limited to core, tools and DICOM image loader. Metadata and SR
-adapters remain unchanged dependencies; no additional fork packages are published.
+> **Note for local development:** The three packages must share the same core
+> instance and cache. Check the installed dependency tree for duplicate
+> `@cornerstonejs/core` packages; matching version strings alone are not enough
+> when using aliases or local links.
 
-Measurement statistics are isolated by viewport and measurement-source revision.
-Cache admission, removal and first/last pin transitions refresh associated targets,
-including associations registered before loading completes. Associations are indexed
-by displayed and DICOM image ID; cache events also invalidate measured offscreen
-frames without redrawing a different current frame.
-Complete imported SR statistics with explicit `isQuantitative: true` provenance
-remain usable until the viewport's source changes. The application's import
-integration must supply that provenance; unmarked legacy stack statistics must
-be recalculated.
-Verified imports are stamped at the current revision, even if loading or
-registration occurred before import.
-The legacy `annotation.data.cachedStats` shape is preserved, but represents the last
-calculated viewport. A viewport-specific export must select its data explicitly:
+The Dedalus changes are published in these three packages; metadata and SR
+adapters remain unchanged dependencies.
+
+### Measurements and exports
+
+The application associates a displayed image with its retained DICOM frame.
+Measurements use the DICOM pixels when the source is valid; otherwise display
+readouts may be approximate. Display-only intensity values are not quantitative.
+
+Statistics are specific to a viewport and measurement-source revision. The
+shared `annotation.data.cachedStats` contains the last calculated viewport, so
+select the current viewport's statistics before quantitative export:
 
 ```ts
 const targetId = `imageId:${viewport.getCurrentImageId()}`;
@@ -149,57 +147,20 @@ if (!data.cachedStats[targetId]) {
 const exportAnnotation = { ...annotation, data };
 ```
 
-Pass that snapshot, not the shared annotation, to the exporter. Source registration,
-release and cache changes invalidate stale entries; the selector omits missing,
-stale or incomplete statistics rather than returning another viewport's values.
-An invalidated annotation is rejected before rendering or recalculation, so
-pre-edit numbers cannot be exported with updated handles.
-Probe exports require finite values, and circle/rectangle exports require finite
-area, mean, standard deviation and maximum statistics.
-Display-only intensity statistics are marked `isQuantitative: false` and omitted
-from quantitative exports. Screen rendering uses
-`getViewportMeasurementRenderStatsData` instead: it preserves available ROI geometry
-and approximate display readouts without treating them as quantitative DICOM values.
-Callers must use the selector before quantitative export. Changes to direct SR
-adapter behavior, including calibrated ellipse perimeter export, are outside
-this three-package scope.
+Pass the snapshot to the exporter. The selector excludes stale, incomplete and
+display-only statistics. For rendering, use
+`getViewportMeasurementRenderStatsData` to retain available readouts.
+Imported stack statistics require explicit `isQuantitative: true` provenance;
+otherwise they must be recalculated.
 
-Pixel Value, Probe and circle/rectangle ROI tools never infer quantitative HU from
-a grayscale rendered image alone. They require a validated DICOM measurement source
-or decoded, quantitatively scaled DICOM display pixels whose buffer is the one
-actually sampled. MR frames with no linear transform use raw DICOM values; partial
-or malformed transforms and modality LUTs remain unsupported, including incomplete
-MR and ultrasound transforms whose missing components must not be filled in.
-Declared CT Rescale
-Type units take precedence over the HU default; an explicitly unspecified type has
-no unit label.
-Active Pixel Value tools detach on group destruction and automatically reattach
-when an enabled viewport remains in their tool group. Group destruction uses
-instance-specific cleanup, not unrelated tools' disable hooks.
+### Part 10 measurement loading
 
-Public color converters at the package root and `imageLoader` entry point keep
-their promise-returning API. Internal conversion helpers are synchronous, and
-decode/conversion errors reject the image load rather than leaving it pending.
-Retained cache images keep their cleanup owner independently of progressive
-load objects until replacement or removal, even when pinning happens after the
-progressive reload begins. Shrinking replacements count the bytes
-they release, including after the cache limit is reduced.
+The measurement loader expects a full Part 10 instance, not a single-frame
+response cached as an instance. It uses the requested frame index and retains
+only decoded frame data and extracted metadata, not the full dataset in
+`image.data`.
 
-Part 10 measurement loading validates the entire rescale Decimal String rather
-than accepting a numeric prefix. Decaching a pending measurement load permits an
-immediate retry without letting stale work remove the retry's metadata. Only the
-decoded frame and extracted metadata remain cached; measurement images do not
-retain a full Part 10 dataset in `image.data`. Decoder input is detached from the
-full instance buffer and pending byte copies are released after admission.
-Part 10 loaders retrieve the base instance URL while retaining the URL-selected
-frame index, and reject selectors outside the instance's frame count. This path
-supports full Part 10 instances, not prefetched single-frame resource responses
-cached under a shared instance key. Frame-like text in query values or fragments
-is not a frame selector in the loader's URL parser.
-Stack measurements wait until `getCornerstoneImage().imageId` matches the requested
-frame, rather than sampling an image left over from an in-flight scroll. ECG keeps
-its waveform calibration path, and ultrasound spectrum coordinate units remain
-visible even when pixel intensities are display-only.
+## Local Development: Linking & Unlinking
 
 Two scripts are provided for linking a local CS3D build into an OHIF checkout
 so you can iterate without publishing:

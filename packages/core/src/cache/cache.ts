@@ -107,6 +107,7 @@ class Cache {
    * It returns true if this available space exceeds the requested byteLength.
    *
    * @param byteLength - The number of bytes to be cached.
+   * @param excludedImageId - Optional image ID excluded from reclaimable space.
    * @returns {boolean} True if the cache can accommodate the requested size, false otherwise.
    */
   public isCacheable = (byteLength: number, excludedImageId?: string) => {

@@ -103,18 +103,11 @@ export default function resolveMeasurementSource(
   if (!association) {
     return fallback('no-association');
   }
-  const { displayed, dicom } = association;
-  if (
-    association.fullFrame !== true ||
-    displayed.imageId !== displayedImageId ||
-    !dicom.imageId ||
-    dicom.imageId === displayedImageId ||
-    !sameIdentity(displayed.identity, dicom.identity) ||
-    !frameMatchesId(displayed.imageId, displayed.identity.frameNumber, false) ||
-    !frameMatchesId(dicom.imageId, dicom.identity.frameNumber, true)
-  ) {
+  const { dicom } = association;
+  if (!matchesAssociation(association, displayedImageId)) {
     return fallback('identity-mismatch');
   }
+  // Only use DICOM pixels while their cache entry is pinned.
   if (!cache.isImagePinned(dicom.imageId)) {
     return fallback('not-retained');
   }
@@ -123,79 +116,21 @@ export default function resolveMeasurementSource(
   if (!image) {
     return fallback('not-available');
   }
-  if (
-    image.imageId !== dicom.imageId ||
-    image.imageQualityStatus !== Enums.ImageQualityStatus.FULL_RESOLUTION ||
-    image.imageQualityPending ||
-    image.color ||
-    image.numberOfComponents !== 1 ||
-    !image.voxelManager
-  ) {
+  if (!isCompleteImage(image, dicom.imageId)) {
     return fallback('incomplete-source');
   }
 
-  const modality = metaData.get('generalSeriesModule', dicom.imageId)?.modality;
-  const isUltrasound = modality === 'US';
-
-  const plane = metaData.get('imagePlaneModule', dicom.imageId) as
-    | Types.ImagePlaneModule
-    | undefined;
-  const pixel = metaData.get('imagePixelModule', dicom.imageId);
-  const series = metaData.get('generalSeriesModule', dicom.imageId);
-  const generalImage = metaData.get('generalImageModule', dicom.imageId);
-  const hasCompletePlane = !!(
-    plane &&
-    !plane.usingDefaultValues &&
-    plane.rowCosines &&
-    plane.columnCosines &&
-    plane.imagePositionPatient &&
-    plane.rowPixelSpacing &&
-    plane.columnPixelSpacing
-  );
-  if (
-    (!isUltrasound && !hasCompletePlane) ||
-    !pixel ||
-    !['MONOCHROME1', 'MONOCHROME2'].includes(pixel.photometricInterpretation) ||
-    !image.rows ||
-    !image.columns ||
-    (pixel.rows && pixel.rows !== image.rows) ||
-    (pixel.columns && pixel.columns !== image.columns) ||
-    !series?.modality ||
-    (series.studyInstanceUID &&
-      series.studyInstanceUID !== dicom.identity.studyInstanceUID) ||
-    (series.seriesInstanceUID &&
-      series.seriesInstanceUID !== dicom.identity.seriesInstanceUID) ||
-    (generalImage?.sopInstanceUID &&
-      generalImage.sopInstanceUID !== dicom.identity.sopInstanceUID)
-  ) {
+  const metadata = getCompleteMetadata(image, dicom);
+  if (!metadata) {
     return fallback('incomplete-source');
   }
 
-  const useDisplayedGeometry = isUltrasound && !hasCompletePlane;
-  const geometry = useDisplayedGeometry
-    ? displayedData
-    : utilities.getImageDataMetadata(image);
-  const geometryMatchesDisplay = useDisplayedGeometry
-    ? sameDimensions(geometry, image.columns, image.rows)
-    : sameGeometry(geometry, displayedData);
-  if (
-    !validGeometry(geometry) ||
-    !geometryMatchesDisplay ||
-    (isUltrasound &&
-      !hasCompletePlane &&
-      !partialPlaneMatchesDisplay(
-        plane,
-        displayedData,
-        image.columns,
-        image.rows
-      )) ||
-    (plane?.frameOfReferenceUID &&
-      displayedData.metadata?.FrameOfReferenceUID &&
-      plane.frameOfReferenceUID !== displayedData.metadata.FrameOfReferenceUID)
-  ) {
+  const geometry = getCompatibleGeometry(image, displayedData, metadata);
+  if (!geometry) {
     return fallback('incompatible-geometry');
   }
 
+  // The measurement image must contain exactly one scalar per frame pixel.
   const scalarData = image.voxelManager.getScalarData();
   if (!scalarData || scalarData.length !== image.rows * image.columns) {
     return fallback('incomplete-source');
@@ -223,9 +158,9 @@ export default function resolveMeasurementSource(
     scalarData,
     voxelManager: image.voxelManager,
     metadata: {
-      Modality: series.modality,
+      Modality: metadata.series.modality,
       FrameOfReferenceUID:
-        plane?.frameOfReferenceUID ??
+        metadata.plane?.frameOfReferenceUID ??
         displayedData.metadata?.FrameOfReferenceUID,
     },
     hasPixelSpacing: displayedData.hasPixelSpacing,
@@ -235,6 +170,112 @@ export default function resolveMeasurementSource(
   };
 
   return describeSource('dicom', dicom.imageId, imageData, image);
+}
+
+function matchesAssociation(
+  association: MeasurementImageAssociation,
+  displayedImageId: string
+): boolean {
+  const { displayed, dicom } = association;
+  return !(
+    association.fullFrame !== true ||
+    displayed.imageId !== displayedImageId ||
+    !dicom.imageId ||
+    dicom.imageId === displayedImageId ||
+    !sameIdentity(displayed.identity, dicom.identity) ||
+    !frameMatchesId(displayed.imageId, displayed.identity.frameNumber, false) ||
+    !frameMatchesId(dicom.imageId, dicom.identity.frameNumber, true)
+  );
+}
+
+function isCompleteImage(image: Types.IImage, imageId: string): boolean {
+  return !(
+    image.imageId !== imageId ||
+    image.imageQualityStatus !== Enums.ImageQualityStatus.FULL_RESOLUTION ||
+    image.imageQualityPending ||
+    image.color ||
+    image.numberOfComponents !== 1 ||
+    !image.voxelManager
+  );
+}
+
+function getCompleteMetadata(
+  image: Types.IImage,
+  dicom: MeasurementImageReference
+) {
+  const modality = metaData.get('generalSeriesModule', dicom.imageId)?.modality;
+  const isUltrasound = modality === 'US';
+  const plane = metaData.get('imagePlaneModule', dicom.imageId) as
+    | Types.ImagePlaneModule
+    | undefined;
+  const pixel = metaData.get('imagePixelModule', dicom.imageId);
+  const series = metaData.get('generalSeriesModule', dicom.imageId);
+  const generalImage = metaData.get('generalImageModule', dicom.imageId);
+  // Ultrasound instances can omit patient-plane metadata; other modalities
+  // require a complete plane before their pixels can be used.
+  const hasCompletePlane = !!(
+    plane &&
+    !plane.usingDefaultValues &&
+    plane.rowCosines &&
+    plane.columnCosines &&
+    plane.imagePositionPatient &&
+    plane.rowPixelSpacing &&
+    plane.columnPixelSpacing
+  );
+  if (
+    (!isUltrasound && !hasCompletePlane) ||
+    !pixel ||
+    !['MONOCHROME1', 'MONOCHROME2'].includes(pixel.photometricInterpretation) ||
+    !image.rows ||
+    !image.columns ||
+    (pixel.rows && pixel.rows !== image.rows) ||
+    (pixel.columns && pixel.columns !== image.columns) ||
+    !series?.modality ||
+    (series.studyInstanceUID &&
+      series.studyInstanceUID !== dicom.identity.studyInstanceUID) ||
+    (series.seriesInstanceUID &&
+      series.seriesInstanceUID !== dicom.identity.seriesInstanceUID) ||
+    (generalImage?.sopInstanceUID &&
+      generalImage.sopInstanceUID !== dicom.identity.sopInstanceUID)
+  ) {
+    return;
+  }
+  return { plane, series, isUltrasound, hasCompletePlane };
+}
+
+function getCompatibleGeometry(
+  image: Types.IImage,
+  displayedData: ImageData,
+  metadata: NonNullable<ReturnType<typeof getCompleteMetadata>>
+) {
+  const { plane, isUltrasound, hasCompletePlane } = metadata;
+  // For ultrasound without a complete plane, use display geometry only after
+  // checking dimensions and any plane attributes the source does provide.
+  const useDisplayedGeometry = isUltrasound && !hasCompletePlane;
+  const geometry = useDisplayedGeometry
+    ? displayedData
+    : utilities.getImageDataMetadata(image);
+  const geometryMatchesDisplay = useDisplayedGeometry
+    ? sameDimensions(geometry, image.columns, image.rows)
+    : sameGeometry(geometry, displayedData);
+  if (
+    !validGeometry(geometry) ||
+    !geometryMatchesDisplay ||
+    (isUltrasound &&
+      !hasCompletePlane &&
+      !partialPlaneMatchesDisplay(
+        plane,
+        displayedData,
+        image.columns,
+        image.rows
+      )) ||
+    (plane?.frameOfReferenceUID &&
+      displayedData.metadata?.FrameOfReferenceUID &&
+      plane.frameOfReferenceUID !== displayedData.metadata.FrameOfReferenceUID)
+  ) {
+    return;
+  }
+  return geometry;
 }
 
 function sameDimensions(

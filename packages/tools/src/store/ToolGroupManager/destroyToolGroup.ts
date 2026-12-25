@@ -1,5 +1,7 @@
 import { state } from '../state';
 
+// ToolGroups are tracked through state; notify tool instances before removing the group.
+
 /**
  * Given a tool group Id, destroy the toolGroup. It will also cleanup all segmentations
  * associated with that tool group too

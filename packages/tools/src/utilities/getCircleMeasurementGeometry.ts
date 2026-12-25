@@ -26,7 +26,10 @@ export function getCircleMeasurementCalibration({
   planeBasis: [Types.Point3, Types.Point3] | undefined;
 }) {
   const { dimensions, imageData, metadata } = image;
-  const handles = points.map((point) => imageData.worldToIndex(point));
+  const handles = points.map((point): Types.Point3 => {
+    const index = imageData.worldToIndex(point);
+    return [index[0], index[1], index[2]];
+  });
   const indicesForBasis = (basis: [Types.Point3, Types.Point3]) =>
     basis.map((axis): Types.Point3 => {
       const worldPoint = vec3.scaleAndAdd(

@@ -7,6 +7,7 @@ import CircleROITool from './CircleROITool';
 import RectangleROITool from './RectangleROITool';
 import * as measurementSources from '../../utilities/measurementSourceForTarget';
 import * as calibratedUnits from '../../utilities/getCalibratedUnits';
+import { getCircleMeasurementCalibration } from '../../utilities/getCircleMeasurementGeometry';
 import type { MeasurementSource } from '../../utilities/resolveMeasurementSource';
 
 const imageId = 'test:current';
@@ -94,6 +95,37 @@ function run(tool, ann, viewport) {
 }
 
 describe('measurement geometry and current stack target', () => {
+  it('normalizes typed-array index coordinates to point tuples', () => {
+    const { image, viewport } = fixture('CT', {});
+    const imageWithTypedIndices = {
+      ...image,
+      imageData: Object.create(image.imageData, {
+        worldToIndex: {
+          value: (point: Types.Point3) =>
+            new Float32Array([point[0] / 2, point[1], point[2]]),
+        },
+      }),
+    };
+    const result = getCircleMeasurementCalibration({
+      image: imageWithTypedIndices,
+      dicomSource: undefined,
+      viewport: viewport as unknown as Types.IViewport,
+      canvasCenter: [20, 20],
+      canvasTop: [22, 20],
+      points: [
+        [40, 20, 0],
+        [44, 20, 0],
+      ],
+      worldRadius: 4,
+      planeBasis: undefined,
+    });
+
+    expect(result.handles).toEqual([
+      [20, 20, 0],
+      [22, 20, 0],
+    ]);
+  });
+
   it('keeps ECG image targets on their waveform calibration path', () => {
     const { viewport, image } = fixture('ECG', {});
     const tool = new ProbeTool();

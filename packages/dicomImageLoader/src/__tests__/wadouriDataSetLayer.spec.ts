@@ -80,6 +80,7 @@ function fakeDataSet(
     },
     uint16: (t: string, i = 0) =>
       Array.isArray(values[t]) ? values[t][i] : values[t],
+    uint32: (t: string) => values[t],
     int16: (t: string, i = 0) =>
       Array.isArray(values[t]) ? values[t][i] : values[t],
     int32: (t: string) => values[t],
@@ -1177,6 +1178,31 @@ describe('wadouri dataSet-layer', () => {
       expect(result.smallestPixelValue).toBe(0);
       expect(result.largestPixelValue).toBe(4095);
       expect((result as any).redPaletteColorLookupTableData).toBeUndefined();
+      for (const property of [
+        'pixelPresentation',
+        'redPaletteColorLookupTableDescriptor',
+        'greenPaletteColorLookupTableDescriptor',
+        'bluePaletteColorLookupTableDescriptor',
+        'redPaletteColorLookupTableData',
+        'greenPaletteColorLookupTableData',
+        'bluePaletteColorLookupTableData',
+      ]) {
+        expect(Object.prototype.hasOwnProperty.call(result, property)).toBe(
+          false
+        );
+      }
+    });
+
+    it('preserves Pixel Presentation when the dataset supplies it', () => {
+      const dataSet = fakeDataSet({
+        x00280004: 'MONOCHROME2',
+        x00089205: 'COLOR',
+      });
+
+      const result = getImagePixelModule(
+        dataSet as Parameters<typeof getImagePixelModule>[0]
+      );
+      expect(result.pixelPresentation).toBe('COLOR');
     });
 
     it('reads smallest/largest pixel values as signed when pixelRepresentation is 1', () => {

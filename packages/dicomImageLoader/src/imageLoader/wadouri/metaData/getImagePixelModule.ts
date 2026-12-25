@@ -122,7 +122,6 @@ function getImagePixelModule(dataSet: DataSet): Types.ImagePixelModuleMetadata {
   const imagePixelModule = {
     samplesPerPixel: dataSet.uint16('x00280002'),
     photometricInterpretation: dataSet.string('x00280004'),
-    pixelPresentation: dataSet.string('x00089205'),
     rows: dataSet.uint16('x00280010'),
     columns: dataSet.uint16('x00280011'),
     bitsAllocated: dataSet.uint16('x00280100'),
@@ -131,13 +130,12 @@ function getImagePixelModule(dataSet: DataSet): Types.ImagePixelModuleMetadata {
     pixelRepresentation: dataSet.uint16('x00280103'),
     planarConfiguration: dataSet.uint16('x00280006'),
     pixelAspectRatio: dataSet.string('x00280034'),
-    redPaletteColorLookupTableDescriptor: [],
-    greenPaletteColorLookupTableDescriptor: [],
-    bluePaletteColorLookupTableDescriptor: [],
-    redPaletteColorLookupTableData: [],
-    greenPaletteColorLookupTableData: [],
-    bluePaletteColorLookupTableData: [],
   } as Types.ImagePixelModuleMetadata;
+
+  const pixelPresentation = dataSet.string('x00089205');
+  if (pixelPresentation !== undefined) {
+    imagePixelModule.pixelPresentation = pixelPresentation;
+  }
 
   populateSmallestLargestPixelValues(dataSet, imagePixelModule);
 

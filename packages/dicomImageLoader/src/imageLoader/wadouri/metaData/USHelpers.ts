@@ -16,10 +16,10 @@ function getUSEnhancedRegions(metadata) {
     const physicalUnitsXDirection = item.dataSet.uint16('x00186024');
     const physicalUnitsYDirection = item.dataSet.uint16('x00186026');
 
-    const regionLocationMinY0 = item.dataSet.uint16('x0018601a');
-    const regionLocationMaxY1 = item.dataSet.uint16('x0018601e');
-    const regionLocationMinX0 = item.dataSet.uint16('x00186018');
-    const regionLocationMaxX1 = item.dataSet.uint16('x0018601c');
+    const regionLocationMinY0 = item.dataSet.uint32('x0018601a');
+    const regionLocationMaxY1 = item.dataSet.uint32('x0018601e');
+    const regionLocationMinX0 = item.dataSet.uint32('x00186018');
+    const regionLocationMaxX1 = item.dataSet.uint32('x0018601c');
     const referencePixelX0 = item.dataSet.int32('x00186020') || null;
     const referencePixelY0 = item.dataSet.int32('x00186022') || null;
 

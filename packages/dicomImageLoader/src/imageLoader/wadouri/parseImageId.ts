@@ -3,6 +3,8 @@ export interface CornerstoneImageUrl {
   url: string;
   frame: number;
   pixelDataFrame: number;
+  /** 0-based selector in the original DICOMweb frame-resource URL. */
+  frameResourcePixelDataFrame?: number;
 }
 
 // build a url by parsing out the url scheme and frame index from the imageId
@@ -18,44 +20,59 @@ function parseImageId(imageId: string): CornerstoneImageUrl {
 
   const firstColonIndex = imageId.indexOf(':');
   const scheme = imageId.substring(0, firstColonIndex);
-  let url = imageId.substring(firstColonIndex + 1);
-  const contentTypeMatch = url.match(/(&contentType=[^&]*)/);
-  const transferSyntaxMatch = url.match(/(&transferSyntax=[^&]*)/);
-
-  // Identify and parse the frame index
-  const framePatterns = [
-    { pattern: 'frame=', offset: 'frame='.length },
-    { pattern: 'frames/', offset: 'frames/'.length },
-    { pattern: 'simpleFrameList=', offset: 'simpleFrameList='.length },
-    { pattern: 'frameNumber=', offset: 'frameNumber='.length },
-  ];
-
-  let frame: number | undefined;
-  framePatterns.some(({ pattern, offset }) => {
-    const frameIndex = url.indexOf(pattern);
-    if (frameIndex !== -1) {
-      frame = parseInt(url.substring(frameIndex + offset), 10);
-      url = url.substring(0, frameIndex - 1); // Remove frame part from the URL
-      if (contentTypeMatch) {
-        url += contentTypeMatch[1];
+  const originalUrl = imageId.substring(firstColonIndex + 1);
+  const fragmentStart = originalUrl.indexOf('#');
+  const fragment = fragmentStart < 0 ? '' : originalUrl.slice(fragmentStart);
+  const withoutFragment =
+    fragmentStart < 0 ? originalUrl : originalUrl.slice(0, fragmentStart);
+  const queryStart = withoutFragment.indexOf('?');
+  const path =
+    queryStart < 0 ? withoutFragment : withoutFragment.slice(0, queryStart);
+  const resourceMatch = path.match(/\/frames\/(\d+)$/i);
+  const frameValues = resourceMatch ? [resourceMatch[1]] : [];
+  const retainedParameters: string[] = [];
+  if (queryStart >= 0) {
+    for (const parameter of withoutFragment.slice(queryStart + 1).split('&')) {
+      const [entry] = new URLSearchParams(parameter);
+      if (
+        entry &&
+        ['frame', 'simpleframelist', 'framenumber'].includes(
+          entry[0].toLowerCase()
+        )
+      ) {
+        frameValues.push(entry[1]);
+      } else {
+        retainedParameters.push(parameter);
       }
-      if (transferSyntaxMatch) {
-        url += transferSyntaxMatch[1];
-      }
-      return true;
     }
-    return false;
+  }
+  const frames = frameValues.map((value) => {
+    const frameNumber = Number(value);
+    if (!/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(frameNumber)) {
+      throw new Error('Invalid imageId frame selector');
+    }
+    return frameNumber;
   });
-
-  /**
-   * Why we adjust frameNumber? since in the above we are extracting the
-   * frame number from the imageId (from the metadata), and the frame number
-   * starts from 1, but in the loader which uses the dicomParser
-   * the frame number starts from 0.
-   */
+  const frame = frames[0];
+  if (frames.some((value) => value !== frame)) {
+    throw new Error('Conflicting imageId frame selectors');
+  }
+  const basePath = resourceMatch ? path.slice(0, resourceMatch.index) : path;
+  const query = retainedParameters.length
+    ? `?${retainedParameters.join('&')}`
+    : '';
+  const url = `${basePath}${query}${fragment}`;
   const pixelDataFrame = frame !== undefined ? frame - 1 : undefined;
 
-  return { scheme, url, frame, pixelDataFrame };
+  return {
+    scheme,
+    url,
+    frame,
+    pixelDataFrame,
+    ...(scheme === 'dicomweb' && resourceMatch
+      ? { frameResourcePixelDataFrame: Number(resourceMatch[1]) - 1 }
+      : {}),
+  };
 }
 
 export default parseImageId;

@@ -1,10 +1,10 @@
 import type { ByteArray } from 'dicom-parser';
 
-export default async function (
+export default function (
   imageFrame: ByteArray,
   colorBuffer: ByteArray,
   useRGBA: boolean
-): Promise<void> {
+): void {
   if (imageFrame === undefined) {
     throw new Error('decodeRGB: rgbBuffer must be defined');
   }

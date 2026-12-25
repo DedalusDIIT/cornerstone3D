@@ -153,4 +153,45 @@ describe('createImage - windowing/VOI on color images (PS3.3 C.11.2.1.2.2)', () 
 
     expect(sharedOptions).toEqual({ useRGBA: false });
   });
+
+  it('rejects the load when synchronous color conversion fails', async () => {
+    const canvas = jest
+      .spyOn(HTMLCanvasElement.prototype, 'getContext')
+      .mockReturnValue({
+        createImageData: () => ({ data: new Uint8ClampedArray(16) }),
+      } as any);
+    (decodeImageFrame as jest.Mock).mockImplementation((frame) =>
+      Promise.resolve({
+        ...frame,
+        planarConfiguration: 1,
+        pixelData: new Uint8Array([1, 2]),
+        pixelDataLength: 2,
+      })
+    );
+
+    try {
+      await expect(load(COLOR_IMAGE_ID)).rejects.toThrow(
+        'decodeRGB: rgbBuffer length 2 must be divisible by 3'
+      );
+    } finally {
+      canvas.mockRestore();
+    }
+  });
+
+  it('rejects for other post-decode processing errors', async () => {
+    await expect(
+      load(GRAYSCALE_IMAGE_ID, {
+        targetBuffer: { type: 'Uint8Array', length: 1 },
+      })
+    ).rejects.toThrow(
+      'target array for image does not have the same length (1) as the decoded image length (4).'
+    );
+  });
+
+  it('propagates decode rejections', async () => {
+    const error = new Error('decode failed');
+    (decodeImageFrame as jest.Mock).mockRejectedValue(error);
+
+    await expect(load(COLOR_IMAGE_ID)).rejects.toBe(error);
+  });
 });

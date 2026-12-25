@@ -1,4 +1,4 @@
-import type { ByteArray, DataSet } from 'dicom-parser';
+import type { DataSet } from 'dicom-parser';
 import type { Types } from '@cornerstonejs/core';
 import { Enums, metaData } from '@cornerstonejs/core';
 import {
@@ -17,20 +17,13 @@ import type {
 import getPixelData from './getPixelData';
 import loadFileRequest from './loadFileRequest';
 import parseImageId from './parseImageId';
+import getDecodeTransferSyntax from './getDecodeTransferSyntax';
 
 const { ImageQualityStatus } = Enums;
 
 const log = logging.loaderLog.getLogger('wadouri');
 const { addDicomPart10Instance } = utilities;
 const NATURALIZED = MetadataEnums.MetadataModules.NATURALIZED;
-
-// getPixelData already swapped a big endian frame, so the decoder must see little endian.
-function getDecodeTransferSyntax(dataSet: DataSet): string {
-  const transferSyntax = dataSet.string('x00020010');
-  return transferSyntax === '1.2.840.10008.1.2.2'
-    ? '1.2.840.10008.1.2.1'
-    : transferSyntax;
-}
 
 // add a decache callback function to clear out our dataSetCacheManager
 function addDecache(imageLoadObject: Types.IImageLoadObject, imageId: string) {
@@ -73,9 +66,9 @@ function loadImageFromPromise(
     promise: undefined,
   };
 
-  imageLoadObject.promise = new Promise((resolve, reject) => {
-    dataSetPromise.then(
-      (dataSet /* , xhr*/) => {
+  imageLoadObject.promise = dataSetPromise.then(
+    async (dataSet) => {
+      try {
         const pixelData = getPixelData(dataSet, frame);
         const transferSyntax = getDecodeTransferSyntax(dataSet);
         const loadEnd = new Date().getTime();
@@ -87,41 +80,25 @@ function loadImageFromPromise(
         );
 
         addDecache(imageLoadObject, imageId);
+        const image = (await imagePromise) as DICOMLoaderIImage;
+        image.data = dataSet;
+        const end = new Date().getTime();
 
-        imagePromise.then(
-          (image) => {
-            image = image as DICOMLoaderIImage;
-            image.data = dataSet;
-            const end = new Date().getTime();
-
-            image.loadTimeInMS = loadEnd - start;
-            image.totalTimeInMS = end - start;
-            image.imageQualityStatus = ImageQualityStatus.FULL_RESOLUTION;
-            if (
-              callbacks !== undefined &&
-              callbacks.imageDoneCallback !== undefined
-            ) {
-              callbacks.imageDoneCallback(image);
-            }
-            resolve(image);
-          },
-          function (error) {
-            // Reject the error, and the dataSet
-            reject({
-              error,
-              dataSet,
-            });
-          }
-        );
-      },
-      function (error) {
-        // Reject the error
-        reject({
-          error,
-        });
+        image.loadTimeInMS = loadEnd - start;
+        image.totalTimeInMS = end - start;
+        image.imageQualityStatus = ImageQualityStatus.FULL_RESOLUTION;
+        if (callbacks?.imageDoneCallback) {
+          callbacks.imageDoneCallback(image);
+        }
+        return image;
+      } catch (error) {
+        throw { error, dataSet };
       }
-    );
-  });
+    },
+    (error) => {
+      throw { error };
+    }
+  );
 
   return imageLoadObject;
 }
@@ -232,10 +209,11 @@ function loadImageFromNaturalizedMetadata(
   delete (options as Record<string, unknown>).loader;
 
   const schemeLoader = getLoaderForScheme(parsedImageId.scheme);
-  const frameIndex =
-    parsedImageId.pixelDataFrame !== undefined
-      ? parsedImageId.pixelDataFrame
-      : 0;
+  const requestedFrameIndex =
+    parsedImageId.pixelDataFrame ??
+    parsedImageId.frameResourcePixelDataFrame ??
+    0;
+  const baseImageId = `${parsedImageId.scheme}:${parsedImageId.url}`;
 
   const promise = (async (): Promise<DICOMLoaderIImage> => {
     const start = Date.now();
@@ -245,11 +223,11 @@ function loadImageFromNaturalizedMetadata(
         imageId,
         scheme: parsedImageId.scheme,
         url: parsedImageId.url,
-        frameIndex,
+        frameIndex: requestedFrameIndex,
       }
     );
 
-    let natural = metaData.get(NATURALIZED, imageId);
+    let natural = metaData.get(NATURALIZED, baseImageId);
     if (!natural) {
       log.info(
         '[dicomImageLoader/wadouri] loadImageFromNaturalizedMetadata: no NATURALIZED metadata, attempting to fetch and populate',
@@ -266,17 +244,25 @@ function loadImageFromNaturalizedMetadata(
         | { arrayBuffer: ArrayBuffer };
       const arrayBuffer =
         result instanceof ArrayBuffer ? result : result.arrayBuffer;
-      // Store NATURALIZED under base imageId (no ?frame=) so registration happens once per URL
-      const baseImageId = `${parsedImageId.scheme}:${parsedImageId.url}`;
-      await addDicomPart10Instance(baseImageId, arrayBuffer);
-      natural = metaData.get(NATURALIZED, imageId);
+      natural = await addDicomPart10Instance(baseImageId, arrayBuffer);
     }
 
     const loadEnd = Date.now();
 
+    const numberOfFrames = Number(natural?.NumberOfFrames ?? 1);
+    if (
+      !Number.isSafeInteger(numberOfFrames) ||
+      numberOfFrames < 1 ||
+      requestedFrameIndex >= numberOfFrames
+    ) {
+      throw new Error(
+        `loadImageFromNaturalizedMetadata: frame ${requestedFrameIndex + 1} is outside the Part 10 instance (${numberOfFrames} frames)`
+      );
+    }
+    const frameIndex = requestedFrameIndex;
     const frameData = metaData.getTyped(
       MetadataEnums.MetadataModules.COMPRESSED_FRAME_DATA,
-      imageId,
+      baseImageId,
       { frameIndex }
     );
     if (!frameData) {
@@ -363,3 +349,6 @@ export {
   loadImageFromNaturalizedMetadata,
   loadImageFromDataSet,
 };
+
+export { loadMeasurementImageFromPart10 } from './loadMeasurementImageFromPart10';
+export type { MeasurementImageIdentity } from './loadMeasurementImageFromPart10';

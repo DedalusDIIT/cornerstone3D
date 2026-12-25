@@ -1,6 +1,6 @@
 import { state } from '../state';
-// ToolGroups function entirely by their "state" being queried and leveraged
-// removing a ToolGroup from state is equivalent to killing it
+
+// ToolGroups are tracked through state; notify tool instances before removing the group.
 
 /**
  * Given a tool group Id, destroy the toolGroup. It will also cleanup all segmentations
@@ -14,6 +14,17 @@ function destroyToolGroup(toolGroupId: string): void {
   );
 
   if (toolGroupIndex > -1) {
+    const toolGroup = state.toolGroups[toolGroupIndex];
+    for (const instance of Object.values(toolGroup.getToolInstances())) {
+      if (
+        instance &&
+        typeof instance === 'object' &&
+        'onToolGroupDestroyed' in instance &&
+        typeof instance.onToolGroupDestroyed === 'function'
+      ) {
+        instance.onToolGroupDestroyed();
+      }
+    }
     state.toolGroups.splice(toolGroupIndex, 1);
   }
 }

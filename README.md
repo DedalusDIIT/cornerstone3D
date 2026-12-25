@@ -99,6 +99,67 @@ and avoid juggling unrelated branch names across the two repos.
 > [OHIF Viewer README — Cornerstone3D Integration Testing](https://github.com/OHIF/Viewers#cornerstone3d-integration-testing)
 > for details on the OHIF side.
 
+## Dedalus measurement integration
+
+### Package setup
+
+Install matching Dedalus versions of core, tools and the DICOM image loader
+under their `@cornerstonejs/*` names:
+
+```json
+{
+  "@cornerstonejs/core": "npm:@dedalusdiit/cornerstone3d-core@5.29.5-ded2.0.2",
+  "@cornerstonejs/tools": "npm:@dedalusdiit/cornerstone3d-tools@5.29.5-ded2.0.2",
+  "@cornerstonejs/dicom-image-loader": "npm:@dedalusdiit/cornerstone3d-dicom-image-loader@5.29.5-ded2.0.2"
+}
+```
+
+> **Note for local development:** The three packages must share the same core
+> instance and cache. Check the installed dependency tree for duplicate
+> `@cornerstonejs/core` packages; matching version strings alone are not enough
+> when using aliases or local links.
+
+The Dedalus changes are published in these three packages; metadata and SR
+adapters remain unchanged dependencies.
+
+### Measurements and exports
+
+The application associates a displayed image with its retained DICOM frame.
+Measurements use the DICOM pixels when the source is valid; otherwise display
+readouts may be approximate. Display-only intensity values are not quantitative.
+
+Statistics are specific to a viewport and measurement-source revision. The
+shared `annotation.data.cachedStats` contains the last calculated viewport, so
+select the current viewport's statistics before quantitative export:
+
+```ts
+const targetId = `imageId:${viewport.getCurrentImageId()}`;
+const data = tools.utilities.getViewportMeasurementStatsData(
+  annotation,
+  viewport,
+  [targetId]
+);
+if (!data.cachedStats[targetId]) {
+  throw new Error(
+    'Calculate current viewport measurement statistics before export'
+  );
+}
+const exportAnnotation = { ...annotation, data };
+```
+
+Pass the snapshot to the exporter. The selector excludes stale, incomplete and
+display-only statistics. For rendering, use
+`getViewportMeasurementRenderStatsData` to retain available readouts.
+Imported stack statistics require explicit `isQuantitative: true` provenance;
+otherwise they must be recalculated.
+
+### Part 10 measurement loading
+
+The measurement loader expects a full Part 10 instance, not a single-frame
+response cached as an instance. It uses the requested frame index and retains
+only decoded frame data and extracted metadata, not the full dataset in
+`image.data`.
+
 ## Local Development: Linking & Unlinking
 
 Two scripts are provided for linking a local CS3D build into an OHIF checkout
@@ -116,17 +177,17 @@ This replaces the installed `@cornerstonejs/*` packages inside OHIF's
 `node_modules` with symlinks pointing to the local CS3D build output. The
 following packages are linked:
 
-| Package | Local path |
-|---------|-----------|
-| `@cornerstonejs/adapters` | `packages/adapters` |
-| `@cornerstonejs/ai` | `packages/ai` |
-| `@cornerstonejs/core` | `packages/core` |
-| `@cornerstonejs/dicom-image-loader` | `packages/dicomImageLoader` |
-| `@cornerstonejs/labelmap-interpolation` | `packages/labelmap-interpolation` |
-| `@cornerstonejs/metadata` | `packages/metadata` |
-| `@cornerstonejs/nifti-volume-loader` | `packages/nifti-volume-loader` |
+| Package                                   | Local path                          |
+| ----------------------------------------- | ----------------------------------- |
+| `@cornerstonejs/adapters`                 | `packages/adapters`                 |
+| `@cornerstonejs/ai`                       | `packages/ai`                       |
+| `@cornerstonejs/core`                     | `packages/core`                     |
+| `@cornerstonejs/dicom-image-loader`       | `packages/dicomImageLoader`         |
+| `@cornerstonejs/labelmap-interpolation`   | `packages/labelmap-interpolation`   |
+| `@cornerstonejs/metadata`                 | `packages/metadata`                 |
+| `@cornerstonejs/nifti-volume-loader`      | `packages/nifti-volume-loader`      |
 | `@cornerstonejs/polymorphic-segmentation` | `packages/polymorphic-segmentation` |
-| `@cornerstonejs/tools` | `packages/tools` |
+| `@cornerstonejs/tools`                    | `packages/tools`                    |
 
 After linking, start OHIF's dev server (`pnpm run dev`) and any
 changes you make in CS3D (after rebuilding) will be reflected immediately.

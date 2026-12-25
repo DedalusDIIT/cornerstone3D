@@ -271,8 +271,8 @@ export function metadataForDataset(
           getNumberValues(candidate, 'x00281051', 1) !== undefined
       ) ?? dataSet;
 
-    const windowCenter = getNumberValues(dataSet, 'x00281050', 1);
-    const windowWidth = getNumberValues(dataSet, 'x00281051', 1);
+    const windowCenter = getNumberValues(windowDataSet, 'x00281050', 1);
+    const windowWidth = getNumberValues(windowDataSet, 'x00281051', 1);
     const voiFromSequence = getVOI(dataSet);
 
     return {

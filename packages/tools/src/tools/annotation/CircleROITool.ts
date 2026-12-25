@@ -2,7 +2,6 @@ import { AnnotationTool, BaseTool, measurementTargetFilters } from '../base';
 import { vec2, vec3 } from 'gl-matrix';
 
 import {
-  cache,
   getEnabledElement,
   VolumeViewport,
   utilities as csUtils,
@@ -55,7 +54,6 @@ import {
   getViewportMeasurementStats,
   getViewportMeasurementRenderStatsData,
   invalidateViewportMeasurementStats,
-  measurementROICalibration,
   measurementSourceForTarget,
   isQuantitativeMeasurementSource,
   measurementVoxelManager,
@@ -65,7 +63,6 @@ import {
   getCanvasCircleCorners,
   getCanvasCircleRadius,
   getCirclePlaneBasis,
-  getDisplayCirclePlaneBasis,
 } from '../../utilities/math/circle';
 import { getCanvasEllipseCorners } from '../../utilities/math/ellipse';
 import { BasicStatsCalculator } from '../../utilities/math/basic';
@@ -77,6 +74,10 @@ import {
 import getEllipseWorldCoordinates from '../../utilities/getEllipseWorldCoordinates';
 import sampleAreaAnnotationVoxels from '../../utilities/sampleAreaAnnotationVoxels';
 import { hasValidAreaAnnotationDimensions } from '../../utilities/areaAnnotationShapeUtils';
+import {
+  getCircleMeasurementCalibration,
+  getEllipseAreaAndPerimeter,
+} from '../../utilities/getCircleMeasurementGeometry';
 import { utilities as cornerstoneUtilities } from '@cornerstonejs/core';
 
 const cs3dLogger = cornerstoneUtilities.logger.toolsLog.getLogger(
@@ -1041,96 +1042,22 @@ class CircleROITool extends AnnotationTool {
 
       const { dimensions, imageData, metadata, voxelManager } = image;
 
-      const handles = points.map((point) => imageData.worldToIndex(point));
-      const indicesForBasis = (basis: [Types.Point3, Types.Point3]) =>
-        basis.map((axis): Types.Point3 => {
-          const worldPoint = vec3.scaleAndAdd(
-            vec3.create(),
-            points[0] as vec3,
-            axis as vec3,
-            worldRadius
-          );
-          const index = imageData.worldToIndex([
-            worldPoint[0],
-            worldPoint[1],
-            worldPoint[2],
-          ]);
-          return [index[0], index[1], index[2]];
-        });
-      let basisIndices: Types.Point3[] = [];
-      let calibrationHandles = handles.slice(0, 2);
-      const isUltrasound =
-        metadata.Modality === 'US' || dicomSource?.modality === 'US';
-      const hasSpatialRegionCalibration = Boolean(
-        image.calibration?.sequenceOfUltrasoundRegions?.length ||
-          (dicomSource &&
-            cache.getImage(dicomSource.imageId)?.calibration
-              ?.sequenceOfUltrasoundRegions?.length)
-      );
-      const hasKnownCircleExtents =
-        !!planeBasis && hasValidAreaAnnotationDimensions(worldRadius);
-      if (
-        isUltrasound &&
-        hasSpatialRegionCalibration &&
-        !hasKnownCircleExtents
-      ) {
-        // A center and one radius handle cannot prove that the full circle is
-        // inside a spatial region. Fail closed to pixel units when its plane
-        // (and therefore its in-plane extents) is unavailable.
-        calibrationHandles = [[Number.NaN, Number.NaN, Number.NaN]];
-      } else if (isUltrasound && hasKnownCircleExtents) {
-        basisIndices = indicesForBasis(planeBasis);
-        const calibrationCenter = handles[0];
-        const indexExtents = <Types.Point3>[
-          Math.hypot(
-            basisIndices[0][0] - calibrationCenter[0],
-            basisIndices[1][0] - calibrationCenter[0]
-          ),
-          Math.hypot(
-            basisIndices[0][1] - calibrationCenter[1],
-            basisIndices[1][1] - calibrationCenter[1]
-          ),
-          Math.hypot(
-            basisIndices[0][2] - calibrationCenter[2],
-            basisIndices[1][2] - calibrationCenter[2]
-          ),
-        ];
-        const [i, j, k] = calibrationCenter;
-        const [extentI, extentJ] = indexExtents;
-        calibrationHandles = [
-          [i - extentI, j - extentJ, k],
-          [i - extentI, j + extentJ, k],
-          [i + extentI, j - extentJ, k],
-          [i + extentI, j + extentJ, k],
-        ];
-      }
-      const calibrate = measurementROICalibration(
-        dicomSource,
+      const {
+        handles,
+        calibrate,
+        basisIndices,
+        isSpatialUltrasound,
+        isUltrasoundPixelPlane,
+      } = getCircleMeasurementCalibration({
         image,
-        calibrationHandles
-      );
-      const isSpatialUltrasound =
-        'isSpatialUltrasound' in calibrate && calibrate.isSpatialUltrasound;
-      const isUltrasoundPixelPlane =
-        isUltrasound && dimensions[2] === 1 && calibrate.areaUnit === 'px²';
-      if (
-        isUltrasoundPixelPlane &&
-        !planeBasis &&
-        hasValidAreaAnnotationDimensions(worldRadius)
-      ) {
-        // This display plane is not proof of the annotation's full extents;
-        // it must never be used to select spatial-region calibration.
-        const displayBasis = getDisplayCirclePlaneBasis(
-          viewport,
-          canvasCenter,
-          canvasTop,
-          points,
-          worldRadius
-        );
-        if (displayBasis) {
-          basisIndices = indicesForBasis(displayBasis);
-        }
-      }
+        dicomSource,
+        viewport,
+        canvasCenter,
+        canvasTop,
+        points,
+        worldRadius,
+        planeBasis,
+      });
       // Representation is either simplified 2 points or 5 points, so we need to slice the handles to get the correct handles
       const radius = CircleROITool.calculateLengthInIndex(
         isUltrasoundPixelPlane
@@ -1146,27 +1073,12 @@ class CircleROITool extends AnnotationTool {
         // projection and of which point on the circumference is the handle.
         const scale = isSpatialUltrasound ? calibrate.scale : 1;
         const scaleY = isSpatialUltrasound ? calibrate.scaleY : 1;
-        const a = (basisIndices[0][0] - handles[0][0]) / scale;
-        const b = (basisIndices[1][0] - handles[0][0]) / scale;
-        const c = (basisIndices[0][1] - handles[0][1]) / scaleY;
-        const d = (basisIndices[1][1] - handles[0][1]) / scaleY;
-        const determinant = Math.abs(a * d - b * c);
-        area = Math.PI * determinant;
-        const trace = a * a + b * b + c * c + d * d;
-        const major = Math.sqrt(
-          (trace +
-            Math.sqrt(
-              Math.max(0, trace * trace - 4 * determinant * determinant)
-            )) /
-            2
-        );
-        const minor = major ? determinant / major : 0;
-        // Ramanujan's ellipse-perimeter approximation.
-        const h = major + minor ? ((major - minor) / (major + minor)) ** 2 : 0;
-        perimeter =
-          Math.PI *
-          (major + minor) *
-          (1 + (3 * h) / (10 + Math.sqrt(4 - 3 * h)));
+        ({ area, perimeter } = getEllipseAreaAndPerimeter(
+          basisIndices,
+          handles[0],
+          scale,
+          scaleY
+        ));
       } else if (usePlaneEllipse && worldRadius !== 0) {
         // A single handle cannot establish the ellipse without its plane.
         area = Number.NaN;

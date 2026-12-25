@@ -247,8 +247,13 @@ interface ImageCacheImageAddedEventDetail {
   image: ICachedImage;
 }
 
+/**
+ * IMAGE_CACHE_IMAGE_PIN_CHANGED Event's data
+ */
 interface ImageCacheImagePinChangedEventDetail {
+  /** the image id */
   imageId: string;
+  /** whether the image has at least one pin */
   pinned: boolean;
 }
 
@@ -455,6 +460,9 @@ type VolumeLoadedFailedEvent = CustomEventType<VolumeLoadedFailedEventDetail>;
 type ImageCacheImageAddedEvent =
   CustomEventType<ImageCacheImageAddedEventDetail>;
 
+/**
+ * IMAGE_CACHE_IMAGE_PIN_CHANGED Event type
+ */
 type ImageCacheImagePinChangedEvent =
   CustomEventType<ImageCacheImagePinChangedEventDetail>;
 

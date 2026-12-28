@@ -1,6 +1,10 @@
 import { Enums } from '@cornerstonejs/core';
+import type { Types } from '@cornerstonejs/core';
 
 const { CalibrationTypes } = Enums;
+
+/** Image index points, column first: `[i, j]` or `[i, j, k]`. */
+type IndexHandles = ReadonlyArray<Types.Point2 | Types.Point3>;
 const PIXEL_UNITS = 'px';
 const VOXEL_UNITS = 'voxels';
 /**
@@ -18,6 +22,7 @@ const SUPPORTED_PROBE_VARIANT = [
   '4,3', // x: seconds & y : cm
   '4,7', // x: seconds & y : cm/sec
   '4,-1', // x: seconds & y : mV (ECG)
+  '-2,-1', // x: ms & y : mV (ECG)
 ];
 
 /**
@@ -38,6 +43,8 @@ const UNIT_MAPPING = {
   0xc: 'degrees',
   /** Extension for ECG amplitude (not in DICOM table). */
   [-1]: 'mV',
+  /** Extension for ECG time in milliseconds (not in DICOM table). */
+  [-2]: 'ms',
 };
 
 const EPS = 1e-3;
@@ -53,15 +60,71 @@ const types = [
   CalibrationTypes.UNKNOWN,
 ];
 
+type SpatialRegion = {
+  regionLocationMinX0?: number;
+  regionLocationMaxX1?: number;
+  regionLocationMinY0?: number;
+  regionLocationMaxY1?: number;
+  physicalUnitsXDirection?: number;
+  physicalUnitsYDirection?: number;
+  physicalDeltaX?: number;
+  physicalDeltaY?: number;
+};
+
+/** Select the last valid spatial region, matching legacy ultrasound measurements. */
+const getSpatialUltrasoundCalibration = (
+  regions: SpatialRegion[],
+  handles: IndexHandles
+) => {
+  let spacingX: number;
+  let spacingY: number;
+  for (const region of regions) {
+    const {
+      regionLocationMinX0: minX,
+      regionLocationMaxX1: maxX,
+      regionLocationMinY0: minY,
+      regionLocationMaxY1: maxY,
+      physicalDeltaX: deltaX,
+      physicalDeltaY: deltaY,
+    } = region;
+    if (
+      region.physicalUnitsXDirection !== 3 ||
+      region.physicalUnitsYDirection !== 3 ||
+      ![minX, maxX, minY, maxY, deltaX, deltaY].every(Number.isFinite) ||
+      Math.abs(deltaX) < 1e-7 ||
+      Math.abs(deltaY) < 1e-7 ||
+      !handles.length ||
+      !handles.every(
+        ([x, y]) => x >= minX && x <= maxX && y >= minY && y <= maxY
+      )
+    ) {
+      continue;
+    }
+    const candidateX = Math.abs(deltaX) * 10;
+    const candidateY = Math.abs(deltaY) * 10;
+    if (Number.isFinite(candidateX) && Number.isFinite(candidateY)) {
+      spacingX = candidateX;
+      spacingY = candidateY;
+    }
+  }
+  return spacingX && spacingY
+    ? { scale: 1 / spacingX, scaleY: 1 / spacingY }
+    : undefined;
+};
+
 /**
  * Extracts the calibrated length units, area units, and the scale
  * for converting from internal spacing to image spacing.
+ *
+ * A region whose two axes have different units, for example an ECG region in
+ * ms and mV, gives no length calibration, so the length is in pixels.
+ * `UltrasoundDirectionalTool` measures along one axis of such a region.
  *
  * @param handles - to detect if spacing information is different between points
  * @param image - to extract the calibration from
  * @returns Object containing the units, area units, and scale
  */
-const getCalibratedLengthUnitsAndScale = (image, handles) => {
+const getCalibratedLengthUnitsAndScale = (image, handles: IndexHandles) => {
   const { calibration, hasPixelSpacing, spacing = [1, 1, 1] } = image;
   let unit = hasPixelSpacing ? 'mm' : PIXEL_UNITS;
   const volumeUnit = hasPixelSpacing ? 'mm\xb3' : VOXEL_UNITS;
@@ -95,6 +158,41 @@ const getCalibratedLengthUnitsAndScale = (image, handles) => {
   }
 
   if (calibration.sequenceOfUltrasoundRegions) {
+    const regions = calibration.sequenceOfUltrasoundRegions;
+    if (
+      calibration.type !== CalibrationTypes.USER &&
+      regions.length > 0 &&
+      (image.metadata?.Modality === 'US' ||
+        (!image.metadata?.Modality &&
+          regions.some(
+            (region) =>
+              region.physicalUnitsXDirection === 3 &&
+              region.physicalUnitsYDirection === 3
+          )))
+    ) {
+      const spatial = getSpatialUltrasoundCalibration(regions, handles);
+      return {
+        unit: spatial ? 'mm' : PIXEL_UNITS,
+        areaUnit: (spatial ? 'mm' : PIXEL_UNITS) + SQUARE,
+        scale: spatial?.scale ?? 1,
+        scaleY: spatial?.scaleY ?? 1,
+        scaleZ,
+        volumeUnit: spatial ? volumeUnit : VOXEL_UNITS,
+        isSpatialUltrasound: !!spatial,
+      };
+    }
+
+    if (calibration.type === CalibrationTypes.USER) {
+      return {
+        unit: unit + ` ${calibrationType}`,
+        areaUnit: areaUnit + ` ${calibrationType}`,
+        volumeUnit: volumeUnit + ` ${calibrationType}`,
+        scale,
+        scaleY,
+        scaleZ,
+      };
+    }
+
     const region = calibration.sequenceOfUltrasoundRegions.find(
       (region) =>
         handles.every(
@@ -123,22 +221,7 @@ const getCalibratedLengthUnitsAndScale = (image, handles) => {
       calibrationType = 'US Region';
       unit = UNIT_MAPPING[region.physicalUnitsXDirection] || 'unknown';
       areaUnit = unit + SQUARE;
-    } else if (region && region.physicalUnitsYDirection === -1) {
-      const physicalDeltaX = Math.abs(region.physicalDeltaX);
-      const physicalDeltaY = Math.abs(region.physicalDeltaY);
-      scale = 1 / physicalDeltaX;
-      scaleY = 1 / physicalDeltaY;
-
-      calibrationType = 'ECG Region';
-      unit =
-        UNIT_MAPPING[region.physicalUnitsXDirection] ||
-        UNIT_MAPPING[region.physicalUnitsYDirection] ||
-        'unknown';
-      areaUnit =
-        (UNIT_MAPPING[region.physicalUnitsYDirection] || 'px') + SQUARE;
     }
-  } else if (calibration.scale) {
-    scale = calibration.scale;
   }
 
   return {
@@ -151,7 +234,30 @@ const getCalibratedLengthUnitsAndScale = (image, handles) => {
   };
 };
 
-const getCalibratedProbeUnitsAndValue = (image, handles) => {
+/**
+ * Converts an in-plane world area (mm²) to the `areaUnit` of `calibrate`.
+ *
+ * The world area divides by the i and j spacings to give pixels², then by
+ * `scale` (i) and `scaleY` (j). Because the result is a product, it does not
+ * depend on which world side pairs with i or j. A width/height pairing would
+ * matter only when the scale does not come from `spacing`: an ultrasound
+ * region, or a calibration with its own column/row pixel spacing.
+ *
+ * @param calibrate - the result of `getCalibratedLengthUnitsAndScale`
+ * @returns the area in the calibrated area unit
+ */
+const getCalibratedWorldArea = (
+  image,
+  calibrate: { scale: number; scaleY: number },
+  worldArea: number
+) => {
+  const { spacing = [1, 1, 1] } = image;
+  return (
+    worldArea / (spacing[0] * calibrate.scale * spacing[1] * calibrate.scaleY)
+  );
+};
+
+const getCalibratedProbeUnitsAndValue = (image, handles: IndexHandles) => {
   const [imageIndex] = handles;
   const { calibration } = image;
   let units = ['raw'];
@@ -234,6 +340,8 @@ const getCalibratedAspect = (image) => image.calibration?.aspect || 1;
 
 export {
   getCalibratedLengthUnitsAndScale,
+  getSpatialUltrasoundCalibration,
+  getCalibratedWorldArea,
   getCalibratedAspect,
   getCalibratedProbeUnitsAndValue,
 };

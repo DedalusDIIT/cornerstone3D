@@ -1,7 +1,6 @@
 import type { Types } from '@cornerstonejs/core';
 import {
   StackViewport,
-  cache,
   getEnabledElement,
   utilities as csUtils,
   utilities as coreUtils,
@@ -20,6 +19,7 @@ import {
 } from '../../drawingSvg';
 import { getViewportIdsWithToolToRender } from '../../utilities/viewportFilters';
 import getWorldWidthAndHeightFromTwoPoints from '../../utilities/planar/getWorldWidthAndHeightFromTwoPoints';
+import getStartEndProjectionPoints from '../../utilities/planar/getStartEndProjectionPoints';
 import throttle from '../../utilities/throttle';
 import debounce from '../../utilities/debounce';
 import { isAnnotationVisible } from '../../stateManagement/annotation/annotationVisibility';
@@ -38,7 +38,6 @@ import type {
   EventTypes,
   SVGDrawingHelper,
   Annotation,
-  AnnotationMetadata,
 } from '../../types';
 import type {
   CircleROIStartEndThresholdAnnotation,
@@ -52,6 +51,7 @@ import {
 } from '../../utilities/math/circle';
 import {
   getCalibratedLengthUnitsAndScale,
+  getCalibratedWorldArea,
   getCalibratedAspect,
 } from '../../utilities/getCalibratedUnits';
 import { isViewportPreScaled } from '../../utilities/viewport/isViewportPreScaled';
@@ -60,6 +60,11 @@ import { BasicStatsCalculator } from '../../utilities/math/basic';
 
 import { filterAnnotationsWithinSamePlane } from '../../utilities/planar';
 import { getPixelValueUnits } from '../../utilities/getPixelValueUnits';
+import { utilities as cornerstoneUtilities } from '@cornerstonejs/core';
+
+const cs3dLogger = cornerstoneUtilities.logger.toolsLog.getLogger(
+  'tools.segmentation.CircleROIStartEndThresholdTool'
+);
 
 const { transformWorldToIndex } = csUtils;
 
@@ -116,36 +121,45 @@ class CircleROIStartEndThresholdTool extends CircleROITool {
    * a CircleROI Annotation and stores it in the annotationManager
    *
    * @param evt -  EventTypes.NormalizedMouseEventType
-   * @returns The annotation object.
+   * @returns The annotation object, or `null` when there is nothing to
+   *   measure on this viewport because a configured `targetsFilter` selects
+   *   no target on it (eg a PT only filter on a CT viewport).
    *
    */
-  addNewAnnotation = (evt: EventTypes.InteractionEventType) => {
+  addNewAnnotation = (
+    evt: EventTypes.InteractionEventType
+  ): Annotation | null => {
     const eventDetail = evt.detail;
     const { currentPoints, element } = eventDetail;
     const worldPos = currentPoints.world;
 
     const enabledElement = getEnabledElement(element);
-    const { viewport, renderingEngine } = enabledElement;
-
-    this.isDrawing = true;
+    const { viewport } = enabledElement;
 
     const camera = viewport.getCamera();
     const { viewPlaneNormal, viewUp } = camera;
 
-    let referencedImageId, imageVolume, volumeId;
     if (viewport instanceof StackViewport) {
       throw new Error('Stack Viewport Not implemented');
-    } else {
-      const targetId = this.getTargetId(viewport);
-      volumeId = csUtils.getVolumeId(targetId);
-      imageVolume = cache.getVolume(volumeId);
-
-      referencedImageId = csUtils.getClosestImageId(
-        imageVolume,
-        worldPos,
-        viewPlaneNormal
-      );
     }
+
+    // Resolve the target before any drawing state is set, so that a viewport
+    // with nothing to measure leaves the tool untouched rather than stuck
+    // mid-draw with no editData for cancel() to unwind.
+    const target = this.getTargetVolume(viewport);
+    if (!target) {
+      return null;
+    }
+
+    const volumeId = csUtils.getVolumeId(target.targetId);
+    const imageVolume = target.imageVolume;
+    const referencedImageId = csUtils.getClosestImageId(
+      imageVolume,
+      worldPos,
+      viewPlaneNormal
+    );
+
+    this.isDrawing = true;
 
     const spacingInNormal = csUtils.getSpacingInNormalDirection(
       imageVolume,
@@ -189,7 +203,7 @@ class CircleROIStartEndThresholdTool extends CircleROITool {
       ];
     }
 
-    const annotation = {
+    const annotation: CircleROIStartEndThresholdAnnotation = {
       highlighted: true,
       invalidated: true,
       metadata: {
@@ -224,9 +238,8 @@ class CircleROIStartEndThresholdTool extends CircleROITool {
         cachedStats: {
           pointsInVolume: [],
           projectionPoints: [],
-          statistics: [] as unknown as ROICachedStats,
+          statistics: [],
         },
-        labelmapUID: null,
       },
     };
 
@@ -296,15 +309,16 @@ class CircleROIStartEndThresholdTool extends CircleROITool {
       removeAnnotation(annotation.annotationUID);
     }
 
-    const targetId = this.getTargetId(enabledElement.viewport);
-    const imageVolume = cache.getVolume(targetId.split(/volumeId:|\?/)[1]);
+    const target = this.getTargetVolume(enabledElement.viewport);
 
-    this._computePointsInsideVolume(
-      annotation,
-      imageVolume,
-      targetId,
-      enabledElement
-    );
+    if (target) {
+      this._computePointsInsideVolume(
+        annotation,
+        target.imageVolume,
+        target.targetId,
+        enabledElement
+      );
+    }
 
     triggerAnnotationRenderForViewportIds(viewportIdsToRender);
 
@@ -436,25 +450,22 @@ class CircleROIStartEndThresholdTool extends CircleROITool {
       ] = middleCoordinate;
 
       // WE HAVE TO CACHE STATS BEFORE FETCHING TEXT
-      const iteratorVolumeIDs =
-        // @ts-ignore
-        annotationEnabledElement.viewport?.volumeIds.values();
+      const annotationViewport =
+        annotationEnabledElement?.viewport as Types.IVolumeViewport;
 
-      for (const volumeId of iteratorVolumeIDs) {
-        if (
-          annotation.invalidated &&
-          annotation.metadata.volumeId === volumeId
-        ) {
-          this._throttledCalculateCachedStats(
-            annotation,
-            annotationEnabledElement
-          );
-        }
+      if (
+        annotation.invalidated &&
+        annotationViewport?.hasVolumeId?.(metadata.volumeId)
+      ) {
+        this._throttledCalculateCachedStats(
+          annotation,
+          annotationEnabledElement
+        );
       }
 
       // If rendering engine has been destroyed while rendering
       if (!viewport.getRenderingEngine()) {
-        console.warn('Rendering Engine has been destroyed');
+        cs3dLogger.warn('Rendering Engine has been destroyed');
         return renderStatus;
       }
 
@@ -560,57 +571,24 @@ class CircleROIStartEndThresholdTool extends CircleROITool {
     return renderStatus;
   };
 
+  /**
+   * Computes one projected circle for each slice from the start coordinate
+   * to the end coordinate, both included. See `getStartEndProjectionPoints`.
+   */
   _computeProjectionPoints(
     annotation: CircleROIStartEndThresholdAnnotation,
-    imageVolume: Types.IImageVolume
+    _imageVolume?: Types.IImageVolume
   ): void {
     const { data, metadata } = annotation;
     const { viewPlaneNormal, spacingInNormal } = metadata;
-    const { startCoordinate, endCoordinate } = data;
-    const { points } = data.handles;
 
-    const projectionAxisIndex =
-      this._getIndexOfCoordinatesForViewplaneNormal(viewPlaneNormal);
-
-    const startWorld = vec3.clone(points[0]);
-    startWorld[projectionAxisIndex] = startCoordinate;
-
-    const endWorld = vec3.clone(points[0]);
-    endWorld[projectionAxisIndex] = endCoordinate;
-
-    const direction = vec3.create();
-    vec3.subtract(direction, endWorld, startWorld);
-
-    const distance = vec3.length(direction);
-
-    if (distance === 0) {
-      const handlesOnStartPlane = points.map((p) => {
-        const newPoint = vec3.clone(p as vec3);
-        newPoint[projectionAxisIndex] = startCoordinate;
-        return Array.from(newPoint) as Types.Point3;
-      });
-      data.cachedStats.projectionPoints = [handlesOnStartPlane];
-      return;
-    }
-
-    vec3.normalize(direction, direction);
-
-    const handlesToStart = csUtils.deepClone(points) as typeof points;
-    handlesToStart[0][projectionAxisIndex] = startCoordinate;
-    handlesToStart[1][projectionAxisIndex] = startCoordinate;
-
-    const newProjectionPoints = [];
-    for (let dist = 0; dist <= distance + 1e-6; dist += spacingInNormal) {
-      newProjectionPoints.push(
-        handlesToStart.map((point) => {
-          const newPoint = vec3.create();
-          vec3.scaleAndAdd(newPoint, point as vec3, direction, dist);
-          return Array.from(newPoint) as Types.Point3;
-        })
-      );
-    }
-
-    data.cachedStats.projectionPoints = newProjectionPoints;
+    data.cachedStats.projectionPoints = getStartEndProjectionPoints(
+      data.handles.points,
+      this._getIndexOfCoordinatesForViewplaneNormal(viewPlaneNormal),
+      data.startCoordinate,
+      data.endCoordinate,
+      spacingInNormal
+    );
   }
 
   _computePointsInsideVolume(
@@ -650,15 +628,21 @@ class CircleROIStartEndThresholdTool extends CircleROITool {
       basePos1,
       basePos2
     );
+    // The calibration compares the handles against the pixel bounds of the
+    // ultrasound regions of the image, so it reads index coordinates, as the
+    // other ROI tools pass.
+    const indexCoordinates = data.handles.points.map((point) =>
+      image.imageData.worldToIndex(point)
+    );
     const measureInfo = getCalibratedLengthUnitsAndScale(
       image,
-      data.handles.points
+      indexCoordinates
     );
     const aspect = getCalibratedAspect(image);
     const area = Math.abs(
-      Math.PI *
-        (worldWidth / measureInfo.scale / 2) *
-        (worldHeight / aspect / measureInfo.scale / 2)
+      ((Math.PI / 4) *
+        getCalibratedWorldArea(image, measureInfo, worldWidth * worldHeight)) /
+        aspect
     );
 
     const modalityUnitOptions = {
@@ -670,13 +654,17 @@ class CircleROIStartEndThresholdTool extends CircleROITool {
       ),
     };
 
+    // The modality has to come from the volume being measured - the
+    // annotation metadata has no Modality, so reading it from there left PT
+    // statistics unitless instead of SUV.
+    const modality = imageVolume?.metadata?.Modality;
+
     const modalityUnit = getPixelValueUnits(
-      metadata.Modality,
+      modality,
       annotation.metadata.referencedImageId,
       modalityUnitOptions
     );
 
-    // console.debug(projectionPoints)
     for (let i = 0; i < projectionPoints.length; i++) {
       // If image does not exists for the targetId, skip. This can be due
       // to various reasons such as if the target was a volumeViewport, and
@@ -776,11 +764,10 @@ class CircleROIStartEndThresholdTool extends CircleROITool {
         pointsInsideVolume.push(pointsInShape);
       }
     }
-    // console.debug(pointsInsideVolume)
     const stats = this.configuration.statsCalculator.getStatistics();
     data.cachedStats.pointsInVolume = pointsInsideVolume;
     data.cachedStats.statistics = {
-      Modality: metadata.Modality,
+      Modality: modality,
       area,
       mean: stats.mean?.value,
       stdDev: stats.stdDev?.value,
@@ -797,8 +784,17 @@ class CircleROIStartEndThresholdTool extends CircleROITool {
     const { viewport } = enabledElement;
 
     const { cachedStats } = data;
-    const targetId = this.getTargetId(viewport);
-    const imageVolume = cache.getVolume(targetId.split(/volumeId:|\?/)[1]);
+    const target = this.getTargetVolume(viewport);
+
+    if (!target) {
+      // Clear the flag although no statistics were computed. The render
+      // callback calls this method for every invalidated annotation, so a
+      // flag that stays set repeats this work on every frame.
+      annotation.invalidated = false;
+      return cachedStats;
+    }
+
+    const { targetId, imageVolume } = target;
 
     // Todo: this shouldn't be here, this is a performance issue
     // Since we are extending the RectangleROI class, we need to
@@ -829,7 +825,8 @@ class CircleROIStartEndThresholdTool extends CircleROITool {
     const numSlicesToPropagateFromStart = Math.round(numSlicesToPropagate / 2);
     // get end position by moving from worldPos in the direction of viewplaneNormal
     // with amount of numSlicesToPropagate * spacingInNormal
-    const startPos = vec3.create();
+    // Double precision: a float32 vec3 rounds large coordinates.
+    const startPos = [0, 0, 0] as Types.Point3;
     vec3.scaleAndAdd(
       startPos,
       worldPos,
@@ -856,7 +853,8 @@ class CircleROIStartEndThresholdTool extends CircleROITool {
 
     // get end position by moving from worldPos in the direction of viewplaneNormal
     // with amount of numSlicesToPropagate * spacingInNormal
-    const endPos = vec3.create();
+    // Double precision: a float32 vec3 rounds large coordinates.
+    const endPos = [0, 0, 0] as Types.Point3;
     vec3.scaleAndAdd(
       endPos,
       worldPos,

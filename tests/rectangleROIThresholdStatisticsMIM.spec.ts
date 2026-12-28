@@ -1,5 +1,9 @@
 import { test, expect } from 'playwright-test-coverage';
-import { visitExample, simulateClicksOnElement } from './utils/index';
+import {
+  visitExample,
+  simulateClicksOnElement,
+  getVisibleViewportCanvas,
+} from './utils/index';
 
 test.beforeEach(async ({ page }) => {
   await visitExample(page, 'rectangleROIStartEndThresholdWithSegmentation');
@@ -9,7 +13,7 @@ const testCases = [
   {
     name: 'Slice 1-5 Threshold 0.41% Statistics',
     startSlice: 0,
-    endSlice: 5, // should be 4 once end slice also included
+    endSlice: 4,
     threshold: 0.41,
     maxRelative: true,
     expectedStats: {
@@ -29,7 +33,7 @@ const testCases = [
   {
     name: 'Slice 10-15 0.41% Threshold Statistics',
     startSlice: 9,
-    endSlice: 15, // should be 14 once end slice also included
+    endSlice: 14,
     threshold: 0.41,
     maxRelative: true,
     expectedStats: {
@@ -49,7 +53,7 @@ const testCases = [
   {
     name: 'Slice 1-5 Threshold 0.8 Statistics',
     startSlice: 0,
-    endSlice: 5, // should be 4 once end slice also included
+    endSlice: 4,
     threshold: 0.8,
     maxRelative: false,
     expectedStats: {
@@ -69,7 +73,7 @@ const testCases = [
   {
     name: 'Slice 10-15 0.8 Threshold Statistics',
     startSlice: 9,
-    endSlice: 15, // should be 14 once end slice also included
+    endSlice: 14,
     threshold: 0.8,
     maxRelative: false,
     expectedStats: {
@@ -116,7 +120,7 @@ testCases.forEach(
       await jumpToSlice(startSlice);
 
       // Define region
-      const locator = page.locator('canvas').first();
+      const locator = getVisibleViewportCanvas(page, 0);
       await simulateClicksOnElement({
         locator,
         points: [

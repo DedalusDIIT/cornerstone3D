@@ -26,9 +26,9 @@ function _isMultiframeDataset(dataSet) {
 }
 
 function retrieveFrameParameterIndex(uri) {
-  return uri.indexOf('&frame=') !== -1
-    ? uri.indexOf('&frame=')
-    : uri.indexOf('frames/');
+  const match = uri.match(/[?&]frame=/);
+
+  return match ? match.index : uri.indexOf('frames/');
 }
 
 function retrieveMultiframeDataset(uri) {

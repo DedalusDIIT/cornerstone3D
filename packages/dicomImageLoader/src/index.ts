@@ -1,16 +1,18 @@
 import {
+  convertPaletteColor,
+  convertPaletteColorWithFetch,
+} from './imageLoader/colorSpaceConverters/index';
+import {
   convertRGBColorByPixel,
   convertRGBColorByPlane,
   convertYBRFullByPixel,
   convertYBRFullByPlane,
-  convertPaletteColor,
-  convertPaletteColorWithFetch,
-} from './imageLoader/colorSpaceConverters/index';
+  convertColorSpace,
+} from './imageLoader/publicColorConverters';
 
 import { default as wadouri } from './imageLoader/wadouri/index';
 import { default as wadors } from './imageLoader/wadors/index';
 import { default as init } from './init';
-import { default as convertColorSpace } from './imageLoader/convertColorSpace';
 import { default as createImage } from './imageLoader/createImage';
 import { default as decodeJPEGBaseline8BitColor } from './imageLoader/decodeJPEGBaseline8BitColor';
 import { default as getImageFrame } from './imageLoader/getImageFrame';
@@ -18,6 +20,8 @@ import { default as getMinMax } from './shared/getMinMax';
 import { default as isColorImage } from './shared/isColorImage';
 import { default as isJPEGBaseline8BitColor } from './imageLoader/isJPEGBaseline8BitColor';
 import { default as getPixelData } from './imageLoader/wadors/getPixelData';
+import { default as prefetchPart10Instance } from './imageLoader/prefetchPart10Instance';
+import { loadMeasurementImageFromPart10 } from './imageLoader/wadouri/loadImage';
 import { internal } from './imageLoader/internal/index';
 import * as constants from './constants';
 import type * as Types from './types';
@@ -43,6 +47,8 @@ const cornerstoneDICOMImageLoader = {
   decodeJPEGBaseline8BitColor,
   getImageFrame,
   getPixelData,
+  prefetchPart10Instance,
+  loadMeasurementImageFromPart10,
   getMinMax,
   isColorImage,
   isJPEGBaseline8BitColor,
@@ -69,6 +75,8 @@ export {
   decodeJPEGBaseline8BitColor,
   getImageFrame,
   getPixelData,
+  prefetchPart10Instance,
+  loadMeasurementImageFromPart10,
   getMinMax,
   isColorImage,
   isJPEGBaseline8BitColor,
@@ -80,5 +88,6 @@ export {
 };
 
 export type { Types };
+export type { MeasurementImageIdentity } from './imageLoader/wadouri/loadImage';
 
 export default cornerstoneDICOMImageLoader;

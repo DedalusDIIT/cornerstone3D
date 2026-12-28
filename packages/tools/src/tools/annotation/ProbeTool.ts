@@ -41,11 +41,27 @@ import type {
   ToolHandle,
   PublicToolProps,
   SVGDrawingHelper,
+  InteractionTypes,
 } from '../../types';
 import type { ProbeAnnotation } from '../../types/ToolSpecificAnnotationTypes';
 import type { StyleSpecifier } from '../../types/AnnotationStyle';
 import { getPixelValueUnits } from '../../utilities/getPixelValueUnits';
+import { viewportSupportsImageSlices } from '../../utilities/viewportCapabilities';
 import { isViewportPreScaled } from '../../utilities/viewport/isViewportPreScaled';
+import {
+  getViewportMeasurementStats,
+  getViewportMeasurementRenderStatsData,
+  invalidateViewportMeasurementStats,
+  measurementSourceForTarget,
+  isQuantitativeMeasurementSource,
+  measurementValue,
+  setViewportMeasurementStats,
+} from '../../utilities/measurementSourceForTarget';
+import { utilities as cornerstoneUtilities } from '@cornerstonejs/core';
+
+const cs3dLogger = cornerstoneUtilities.logger.toolsLog.getLogger(
+  'tools.annotation.ProbeTool'
+);
 
 const { transformWorldToIndex } = csUtils;
 
@@ -105,6 +121,16 @@ class ProbeTool extends AnnotationTool {
       textCanvasOffset: {
         x: 6,
         y: -6,
+      },
+      /**
+       * Canvas offset (in CSS px) applied to the interaction point while
+       * placing or dragging via touch, so the probe point is not occluded
+       * by the finger. Negative y moves the point above the contact point.
+       * Set to { x: 0, y: 0 } to disable. Mouse interactions are unaffected.
+       */
+      touchCanvasOffset: {
+        x: 0,
+        y: -40,
       },
     },
   };
@@ -194,18 +220,29 @@ class ProbeTool extends AnnotationTool {
    * a Probe Annotation and stores it in the annotationManager
    *
    * @param evt -  EventTypes.NormalizedMouseEventType
+   * @param interactionType -  The interaction type used to add the annotation;
+   * touch placements apply the configured touchCanvasOffset.
    * @returns The annotation object.
    *
    */
   addNewAnnotation = (
-    evt: EventTypes.InteractionEventType
+    evt: EventTypes.InteractionEventType,
+    interactionType: InteractionTypes = 'Mouse'
   ): ProbeAnnotation => {
     const eventDetail = evt.detail;
     const { currentPoints, element } = eventDetail;
-    const worldPos = currentPoints.world;
 
     const enabledElement = getEnabledElement(element);
     const { viewport } = enabledElement;
+
+    // Dispatchers pass 'touch'/'mouse' (lowercase) despite the
+    // InteractionTypes casing, so compare case-insensitively.
+    const isTouch = interactionType.toLowerCase() === 'touch';
+    const worldPos = this.getTouchAdjustedWorldPos(
+      viewport,
+      currentPoints,
+      isTouch
+    );
 
     this.isDrawing = true;
 
@@ -271,6 +308,35 @@ class ProbeTool extends AnnotationTool {
     if (near === true) {
       return point;
     }
+  }
+
+  /**
+   * Returns the world position for an interaction event. For touch
+   * interactions the canvas point is shifted by
+   * `configuration.touchCanvasOffset` before being projected to world, so
+   * the placed/dragged point is not occluded by the finger. For mouse
+   * interactions the original world position is returned unchanged.
+   */
+  protected getTouchAdjustedWorldPos(
+    viewport: Types.IViewport,
+    currentPoints: { canvas: Types.Point2; world: Types.Point3 },
+    isTouch: boolean
+  ): Types.Point3 {
+    const { touchCanvasOffset } = this.configuration;
+
+    if (!isTouch || !touchCanvasOffset) {
+      return currentPoints.world;
+    }
+
+    const { x = 0, y = 0 } = touchCanvasOffset;
+
+    if (!x && !y) {
+      return currentPoints.world;
+    }
+
+    const [canvasX, canvasY] = currentPoints.canvas;
+
+    return viewport.canvasToWorld([canvasX + x, canvasY + y]);
   }
 
   handleSelectedCallback(
@@ -345,7 +411,14 @@ class ProbeTool extends AnnotationTool {
     this.isDrawing = true;
     const eventDetail = evt.detail;
     const { currentPoints, element } = eventDetail;
-    const worldPos = currentPoints.world;
+
+    const { viewport } = getEnabledElement(element);
+    const isTouch = evt.type === Events.TOUCH_DRAG;
+    const worldPos = this.getTouchAdjustedWorldPos(
+      viewport,
+      currentPoints,
+      isTouch
+    );
 
     const { annotation, viewportIdsToRender, newAnnotation } = this.editData;
     const { data } = annotation;
@@ -460,28 +533,55 @@ class ProbeTool extends AnnotationTool {
         styleSpecifier,
       });
 
-      if (!data.cachedStats) {
-        data.cachedStats = {};
-      }
+      data.cachedStats ??= {};
+      let cachedStats = getViewportMeasurementStats(
+        annotation,
+        viewport,
+        targetId
+      ) as ProbeAnnotation['data']['cachedStats'][string] | undefined;
 
       if (
-        !data.cachedStats[targetId] ||
-        data.cachedStats[targetId].value === null
+        !cachedStats ||
+        cachedStats.value === null ||
+        annotation.invalidated
       ) {
-        data.cachedStats[targetId] = {
-          Modality: null,
-          index: null,
-          value: null,
-        };
-
+        if (annotation.invalidated) {
+          invalidateViewportMeasurementStats(annotation);
+          cachedStats = undefined;
+          for (const id of Object.keys(data.cachedStats)) {
+            if (id.startsWith('imageId:') && id !== targetId) {
+              delete data.cachedStats[id];
+            }
+          }
+        }
+        const targetIdsToCalculate = annotation.invalidated
+          ? Array.from(new Set([...Object.keys(data.cachedStats), targetId]))
+          : [targetId];
+        const viewportCachedStats: Record<string, unknown> = {};
+        for (const id of targetIdsToCalculate) {
+          viewportCachedStats[id] =
+            id === targetId && cachedStats
+              ? cachedStats
+              : { Modality: null, index: null, value: null };
+        }
         this._calculateCachedStats(
           annotation,
           renderingEngine,
           enabledElement,
-          ChangeTypes.StatsUpdated
+          ChangeTypes.StatsUpdated,
+          false,
+          viewportCachedStats,
+          (calculatedStats) => {
+            for (const id of Object.keys(calculatedStats)) {
+              setViewportMeasurementStats(
+                annotation,
+                viewport,
+                id,
+                calculatedStats[id]
+              );
+            }
+          }
         );
-      } else if (annotation.invalidated) {
-        this._calculateCachedStats(annotation, renderingEngine, enabledElement);
 
         // If the invalidated data is as a result of volumeViewport manipulation
         // of the tools, we need to invalidate the related stackViewports data if
@@ -493,26 +593,30 @@ class ProbeTool extends AnnotationTool {
         if (viewport instanceof VolumeViewport) {
           const { referencedImageId } = annotation.metadata;
 
-          // invalidate all the relevant stackViewports if they are not
-          // at the referencedImageId
-          for (const targetId in data.cachedStats) {
-            if (targetId.startsWith('imageId')) {
-              const viewports = renderingEngine.getStackViewports();
+          // invalidate all the relevant stack-like viewports if they are not
+          // at the referencedImageId (skip if metadata/referencedImageId missing)
+          if (referencedImageId) {
+            for (const targetId in data.cachedStats) {
+              if (targetId.startsWith('imageId')) {
+                const viewports = renderingEngine
+                  .getViewports()
+                  .filter(viewportSupportsImageSlices);
 
-              const invalidatedStack = viewports.find((vp) => {
-                // The stack viewport that contains the imageId but is not
-                // showing it currently
-                const referencedImageURI =
-                  csUtils.imageIdToURI(referencedImageId);
-                const hasImageURI = vp.hasImageURI(referencedImageURI);
-                const currentImageURI = csUtils.imageIdToURI(
-                  vp.getCurrentImageId()
-                );
-                return hasImageURI && currentImageURI !== referencedImageURI;
-              });
+                const invalidatedStack = viewports.find((vp) => {
+                  const currentImageId = vp.getCurrentImageId();
+                  if (!currentImageId) return false;
+                  // The stack viewport that contains the imageId but is not
+                  // showing it currently
+                  const referencedImageURI =
+                    csUtils.imageIdToURI(referencedImageId);
+                  const hasImageURI = vp.hasImageURI(referencedImageURI);
+                  const currentImageURI = csUtils.imageIdToURI(currentImageId);
+                  return hasImageURI && currentImageURI !== referencedImageURI;
+                });
 
-              if (invalidatedStack) {
-                delete data.cachedStats[targetId];
+                if (invalidatedStack) {
+                  delete data.cachedStats[targetId];
+                }
               }
             }
           }
@@ -521,7 +625,7 @@ class ProbeTool extends AnnotationTool {
 
       // If rendering engine has been destroyed while rendering
       if (!viewport.getRenderingEngine()) {
-        console.warn('Rendering Engine has been destroyed');
+        cs3dLogger.warn('Rendering Engine has been destroyed');
         return renderStatus;
       }
 
@@ -546,7 +650,12 @@ class ProbeTool extends AnnotationTool {
         continue;
       }
 
-      const textLines = this.configuration.getTextLines(data, targetId);
+      const viewportData = getViewportMeasurementRenderStatsData(
+        annotation,
+        viewport,
+        [targetId]
+      );
+      const textLines = this.configuration.getTextLines(viewportData, targetId);
       if (textLines) {
         const textCanvasCoordinates = getTextBoxCoordsCanvas(
           [canvasCoordinates],
@@ -569,18 +678,22 @@ class ProbeTool extends AnnotationTool {
     return renderStatus;
   };
 
+  /** Suppress the modified event for transient callers; persistent probes emit it by default. */
   _calculateCachedStats(
     annotation,
     renderingEngine,
     enabledElement,
-    changeType = ChangeTypes.StatsUpdated
+    changeType = ChangeTypes.StatsUpdated,
+    suppressModifiedEvent = false,
+    viewportCachedStats?: Record<string, unknown>,
+    publishCachedStats?: (stats: Record<string, unknown>) => void
   ) {
     const data = annotation.data;
     const { renderingEngineId, viewport } = enabledElement;
     const { element } = viewport;
 
     const worldPos = data.handles.points[0];
-    const { cachedStats } = data;
+    const cachedStats = viewportCachedStats ?? data.cachedStats;
 
     const targetIds = Object.keys(cachedStats);
 
@@ -596,7 +709,31 @@ class ProbeTool extends AnnotationTool {
         ),
       };
 
-      const image = this.getTargetImageData(targetId);
+      const source = measurementSourceForTarget(viewport, targetId);
+      const dicomSource = source?.kind === 'dicom' ? source : undefined;
+      const contentMode = csUtils.getViewportContentMode(viewport);
+      const isCurrentStackTarget =
+        targetId.startsWith('imageId:') &&
+        viewportSupportsImageSlices(viewport) &&
+        (!contentMode || contentMode === 'stack') &&
+        viewport.getCurrentImageId() === targetId.slice('imageId:'.length);
+      if (
+        targetId.startsWith('imageId:') &&
+        viewportSupportsImageSlices(viewport) &&
+        (!contentMode || contentMode === 'stack') &&
+        !isCurrentStackTarget
+      ) {
+        delete cachedStats[targetId];
+        continue;
+      }
+      const isQuantitative =
+        (!isCurrentStackTarget || !!source) &&
+        isQuantitativeMeasurementSource(source);
+      const image =
+        dicomSource?.imageData ??
+        (isCurrentStackTarget
+          ? source?.imageData
+          : this.getTargetImageData(targetId));
 
       // If image does not exists for the targetId, skip. This can be due
       // to various reasons such as if the target was a volumeViewport, and
@@ -615,16 +752,16 @@ class ProbeTool extends AnnotationTool {
       if (csUtils.indexWithinDimensions(ijk, dimensions)) {
         this.isHandleOutsideImage = false;
 
+        // Read voxel values with the image-space index: a stack's voxelManager
+        // holds a single image, so the overwritten ijk[2] below is out of range.
+        const voxelIJK: Types.Point3 = [ijk[0], ijk[1], ijk[2]];
+
         // Index[2] for stackViewport is always 0, but for visualization
         // we reset it to be imageId index (skip for ECG; channel is already in ijk[2])
         if (targetId.startsWith('imageId:') && modality !== 'ECG') {
-          const imageId = targetId.split('imageId:')[1];
-          const imageURI = csUtils.imageIdToURI(imageId);
-          const viewports = csUtils.getViewportsWithImageURI(imageURI);
-
-          const viewport = viewports[0];
-
-          ijk[2] = viewport.getCurrentImageIdIndex();
+          if (isCurrentStackTarget) {
+            ijk[2] = viewport.getCurrentImageIdIndex();
+          }
         }
 
         let value: number | number[];
@@ -637,33 +774,52 @@ class ProbeTool extends AnnotationTool {
           value = calibratedResults.values;
           modalityUnit = calibratedResults.units;
         } else if (modality === 'US') {
-          value = voxelManager?.getAtIJKPoint(ijk);
+          const pixelValue = voxelManager?.getAtIJKPoint(voxelIJK);
           const calibratedResults = getCalibratedProbeUnitsAndValue(image, [
             ijk,
           ]);
           const hasEnhancedRegionValues = calibratedResults.values.every(
             (v) => v !== null
           );
-          value = (
-            hasEnhancedRegionValues ? calibratedResults.values : value
-          ) as number;
+          if (hasEnhancedRegionValues) {
+            value = calibratedResults.values;
+          } else if (dicomSource) {
+            if (typeof pixelValue !== 'number') {
+              throw new Error('DICOM measurement source is not scalar');
+            }
+            value = measurementValue(dicomSource, pixelValue);
+          } else {
+            value = pixelValue;
+          }
           modalityUnit = hasEnhancedRegionValues
             ? calibratedResults.units
             : 'raw';
         } else {
-          value = voxelManager?.getAtIJKPoint(ijk);
-          modalityUnit = getPixelValueUnits(
-            modality,
-            annotation.metadata.referencedImageId,
-            pixelUnitsOptions
-          );
+          value = voxelManager?.getAtIJKPoint(voxelIJK);
+          if (dicomSource) {
+            if (typeof value !== 'number') {
+              throw new Error('DICOM measurement source is not scalar');
+            }
+            value = measurementValue(dicomSource, value);
+            modalityUnit = dicomSource.rescaledUnits;
+          } else {
+            modalityUnit = getPixelValueUnits(
+              modality,
+              annotation.metadata.referencedImageId,
+              pixelUnitsOptions
+            );
+          }
         }
 
         cachedStats[targetId] = {
           index: ijk,
           value,
           Modality: modality,
-          modalityUnit,
+          modalityUnit:
+            isQuantitative || (modality === 'US' && Array.isArray(modalityUnit))
+              ? modalityUnit
+              : undefined,
+          isQuantitative,
         };
         annotation.invalidated = true;
       } else {
@@ -671,6 +827,7 @@ class ProbeTool extends AnnotationTool {
         cachedStats[targetId] = {
           index: ijk,
           Modality: modality,
+          isQuantitative,
         };
       }
     }
@@ -678,8 +835,10 @@ class ProbeTool extends AnnotationTool {
     const invalidated = annotation.invalidated;
     annotation.invalidated = false;
 
+    publishCachedStats?.(cachedStats);
+
     // Dispatching annotation modified only if it was invalidated
-    if (invalidated) {
+    if (invalidated && !suppressModifiedEvent) {
       triggerAnnotationModified(annotation, element, changeType);
     }
 
@@ -689,9 +848,9 @@ class ProbeTool extends AnnotationTool {
 
 function defaultGetTextLines(data, targetId): string[] {
   const cachedVolumeStats = data.cachedStats[targetId];
-  const { index, value, modalityUnit } = cachedVolumeStats;
+  const { index, value, modalityUnit } = cachedVolumeStats ?? {};
 
-  if (value === undefined || !index) {
+  if (value == null || !index) {
     return;
   }
 
@@ -699,12 +858,17 @@ function defaultGetTextLines(data, targetId): string[] {
 
   textLines.push(`(${index[0]}, ${index[1]}, ${index[2]})`);
 
-  if (value instanceof Array && modalityUnit instanceof Array) {
+  if (value instanceof Array) {
     for (let i = 0; i < value.length; i++) {
-      textLines.push(`${csUtils.roundNumber(value[i])} ${modalityUnit[i]}`);
+      const unit = Array.isArray(modalityUnit) ? modalityUnit[i] : modalityUnit;
+      textLines.push(
+        [csUtils.roundNumber(value[i]), unit].filter(Boolean).join(' ')
+      );
     }
   } else {
-    textLines.push(`${csUtils.roundNumber(value)} ${modalityUnit}`);
+    textLines.push(
+      [csUtils.roundNumber(value), modalityUnit].filter(Boolean).join(' ')
+    );
   }
 
   return textLines;

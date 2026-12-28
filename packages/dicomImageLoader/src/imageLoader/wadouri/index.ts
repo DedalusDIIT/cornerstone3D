@@ -17,6 +17,8 @@ import {
   loadImageFromPromise,
   getLoaderForScheme,
   loadImage,
+  loadImageFromNaturalizedMetadata,
+  loadMeasurementImageFromPart10,
 } from './loadImage';
 import parseImageId from './parseImageId';
 import unpackBinaryFrame from './unpackBinaryFrame';
@@ -42,6 +44,8 @@ export default {
   getLoaderForScheme,
   getPixelData,
   loadImage,
+  loadImageFromNaturalizedMetadata,
+  loadMeasurementImageFromPart10,
   parseImageId,
   unpackBinaryFrame,
   register,
@@ -58,7 +62,11 @@ export {
   getLoaderForScheme,
   getPixelData,
   loadImage,
+  loadImageFromNaturalizedMetadata,
+  loadMeasurementImageFromPart10,
   parseImageId,
   unpackBinaryFrame,
   register,
 };
+
+export type { MeasurementImageIdentity } from './loadImage';

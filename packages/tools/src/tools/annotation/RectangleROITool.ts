@@ -1,4 +1,4 @@
-import { AnnotationTool } from '../base';
+import { AnnotationTool, measurementTargetFilters } from '../base';
 import {
   getEnabledElement,
   VolumeViewport,
@@ -8,7 +8,6 @@ import {
 import type { Types } from '@cornerstonejs/core';
 import { vec3 } from 'gl-matrix';
 
-import { getCalibratedLengthUnitsAndScale } from '../../utilities/getCalibratedUnits';
 import throttle from '../../utilities/throttle';
 import {
   addAnnotation,
@@ -28,6 +27,7 @@ import {
 import { state } from '../../store/state';
 import { ChangeTypes, Events } from '../../enums';
 import { getViewportIdsWithToolToRender } from '../../utilities/viewportFilters';
+import getViewportICamera from '../../utilities/getViewportICamera';
 import * as rectangle from '../../utilities/math/rectangle';
 import {
   resetElementCursor,
@@ -47,11 +47,31 @@ import type {
 import type { RectangleROIAnnotation } from '../../types/ToolSpecificAnnotationTypes';
 import type { StyleSpecifier } from '../../types/AnnotationStyle';
 import { getPixelValueUnits } from '../../utilities/getPixelValueUnits';
+import { viewportSupportsImageSlices } from '../../utilities/viewportCapabilities';
 import { isViewportPreScaled } from '../../utilities/viewport/isViewportPreScaled';
+import {
+  getViewportMeasurementStats,
+  getViewportMeasurementRenderStatsData,
+  invalidateViewportMeasurementStats,
+  measurementROICalibration,
+  measurementSourceForTarget,
+  isQuantitativeMeasurementSource,
+  measurementVoxelManager,
+  setViewportMeasurementStats,
+} from '../../utilities/measurementSourceForTarget';
 import { BasicStatsCalculator } from '../../utilities/math/basic';
 import { getStyleProperty } from '../../stateManagement/annotation/config/helpers';
+import { defaultAreaGetTextLines } from '../../utilities/defaultGetTextLines';
+import sampleAreaAnnotationVoxels from '../../utilities/sampleAreaAnnotationVoxels';
+import { hasValidAreaAnnotationDimensions } from '../../utilities/areaAnnotationShapeUtils';
+import { utilities as cornerstoneUtilities } from '@cornerstonejs/core';
 
-const { transformWorldToIndex } = csUtils;
+const cs3dLogger = cornerstoneUtilities.logger.toolsLog.getLogger(
+  'tools.annotation.RectangleROITool'
+);
+
+const { transformWorldToIndex, transformWorldToIndexContinuous } = csUtils;
+const { createRectangleShape } = csUtils.voxelSlab;
 
 /**
  * RectangleROIAnnotation let you draw annotations that measures the statistics
@@ -117,15 +137,19 @@ class RectangleROITool extends AnnotationTool {
         shadow: true,
         preventHandleOutsideImage: false,
         calculateStats: true,
-        getTextLines: defaultGetTextLines,
+        getTextLines: defaultAreaGetTextLines,
         statsCalculator: BasicStatsCalculator,
+        // By default show the statistics of every display set containing
+        // pixel values (eg both CT and PT on a fusion viewport), but never
+        // SEG and the like - see measurementTargetFilters for alternatives
+        targetsFilter: measurementTargetFilters.allPixelData,
       },
     }
   ) {
     super(toolProps, defaultToolProps);
 
     this._throttledCalculateCachedStats = throttle(
-      this._calculateCachedStats,
+      this._calculateCachedStatsForViewport,
       100,
       { trailing: true }
     );
@@ -139,9 +163,7 @@ class RectangleROITool extends AnnotationTool {
    * @returns The annotation object.
    *
    */
-  addNewAnnotation = (
-    evt: EventTypes.InteractionEventType
-  ): RectangleROIAnnotation => {
+  addNewAnnotation = (evt: EventTypes.InteractionEventType): Annotation => {
     const eventDetail = evt.detail;
     const { currentPoints, element } = eventDetail;
     const worldPos = currentPoints.world;
@@ -273,9 +295,6 @@ class RectangleROITool extends AnnotationTool {
 
     hideElementCursor(element);
 
-    const enabledElement = getEnabledElement(element);
-    const { renderingEngine } = enabledElement;
-
     triggerAnnotationRenderForViewportIds(viewportIdsToRender);
 
     evt.preventDefault();
@@ -316,9 +335,6 @@ class RectangleROITool extends AnnotationTool {
     this._activateModify(element);
 
     hideElementCursor(element);
-
-    const enabledElement = getEnabledElement(element);
-    const { renderingEngine } = enabledElement;
 
     triggerAnnotationRenderForViewportIds(viewportIdsToRender);
 
@@ -619,7 +635,7 @@ class RectangleROITool extends AnnotationTool {
       const { points, activeHandleIndex } = data.handles;
       const canvasCoordinates = points.map((p) => viewport.worldToCanvas(p));
 
-      const targetId = this.getTargetId(viewport, data);
+      const targetIds = this.getMeasurementTargets(viewport, data);
       styleSpecifier.annotationUID = annotationUID;
 
       const { color, lineWidth, lineDash } = this.getAnnotationStyle({
@@ -627,37 +643,61 @@ class RectangleROITool extends AnnotationTool {
         styleSpecifier,
       });
 
-      const { viewPlaneNormal, viewUp } = viewport.getCamera();
+      // Native ("next") viewports expose no getCamera; read view orientation
+      // through the shared ICamera bridge (legacy viewports fall through to getCamera).
+      const { viewPlaneNormal, viewUp } = getViewportICamera(viewport);
 
-      // If cachedStats does not exist, or the unit is missing (as part of import/hydration etc.),
-      // force to recalculate the stats from the points
-      if (
-        !data.cachedStats[targetId] ||
-        data.cachedStats[targetId].areaUnit == null
-      ) {
-        data.cachedStats[targetId] = {
-          Modality: null,
-          area: null,
-          max: null,
-          mean: null,
-          stdDev: null,
-          areaUnit: null,
-        };
-
-        this._calculateCachedStats(
+      // If cachedStats does not exist for one of the measurement targets, or
+      // is incomplete (see statsNeedUpdate), force to recalculate the stats
+      // from the points.  Every filtered target gets seeded here, so a single
+      // (eg fusion) viewport computes the stats for all of them even when no
+      // other viewport has done so.
+      const viewportCachedStats: Record<string, Record<string, unknown>> = {};
+      let needsViewportStats = false;
+      for (const targetId of targetIds) {
+        const stats = getViewportMeasurementStats(
+          annotation,
+          viewport,
+          targetId
+        ) as Record<string, unknown> | undefined;
+        if (stats === undefined) {
+          viewportCachedStats[targetId] = {};
+          needsViewportStats = true;
+        } else {
+          viewportCachedStats[targetId] = stats;
+          needsViewportStats ||= this.statsNeedUpdate(stats);
+        }
+      }
+      if (needsViewportStats && !annotation.invalidated) {
+        const wasInvalidated = annotation.invalidated;
+        this._calculateCachedStatsForViewport(
           annotation,
           viewPlaneNormal,
           viewUp,
-          renderingEngine,
-          enabledElement
+          enabledElement,
+          viewportCachedStats
         );
+        if (
+          !wasInvalidated &&
+          targetIds.some((id) => !this.statsNeedUpdate(data.cachedStats?.[id]))
+        ) {
+          triggerAnnotationModified(
+            annotation,
+            element,
+            ChangeTypes.StatsUpdated
+          );
+        }
       } else if (annotation.invalidated) {
+        // A change - recompute (throttled, so slow stats are not recomputed
+        // every frame during a drag).  Clearing stale targets and rebuilding
+        // the cumulative key set is done inside _calculateCachedStats, gated
+        // by the invalidated flag.
         this._throttledCalculateCachedStats(
           annotation,
           viewPlaneNormal,
           viewUp,
-          renderingEngine,
-          enabledElement
+          enabledElement,
+          viewportCachedStats
         );
 
         // If the invalidated data is as a result of volumeViewport manipulation
@@ -674,7 +714,9 @@ class RectangleROITool extends AnnotationTool {
           // at the referencedImageId
           for (const targetId in data.cachedStats) {
             if (targetId.startsWith('imageId')) {
-              const viewports = renderingEngine.getStackViewports();
+              const viewports = renderingEngine
+                .getViewports()
+                .filter(viewportSupportsImageSlices);
 
               const invalidatedStack = viewports.find((vp) => {
                 // The stack viewport that contains the imageId but is not
@@ -698,7 +740,7 @@ class RectangleROITool extends AnnotationTool {
 
       // If rendering engine has been destroyed while rendering
       if (!viewport.getRenderingEngine()) {
-        console.warn('Rendering Engine has been destroyed');
+        cs3dLogger.warn('Rendering Engine has been destroyed');
         return renderStatus;
       }
 
@@ -752,8 +794,16 @@ class RectangleROITool extends AnnotationTool {
 
       renderStatus = true;
 
-      const textLines = this.configuration.getTextLines(data, targetId);
-      if (!textLines || textLines.length === 0) {
+      const viewportData = getViewportMeasurementRenderStatsData(
+        annotation,
+        viewport,
+        targetIds
+      );
+      const textLines = this.configuration.getTextLines(
+        viewportData,
+        targetIds
+      );
+      if (!textLines?.length) {
         continue;
       }
       if (
@@ -806,8 +856,8 @@ class RectangleROITool extends AnnotationTool {
     annotation,
     viewPlaneNormal,
     viewUp,
-    renderingEngine,
-    enabledElement
+    enabledElement,
+    viewportCachedStats?: Record<string, Record<string, unknown>>
   ) => {
     if (!this.configuration.calculateStats) {
       return;
@@ -817,65 +867,127 @@ class RectangleROITool extends AnnotationTool {
     const { element } = viewport;
 
     const worldHandles = data.handles.points;
-    const { cachedStats } = data;
+    const cachedStats =
+      viewportCachedStats ?? (data.cachedStats as Record<string, unknown>);
+
+    // On an actual change (invalidation) drop every cached target so stale
+    // volumes are removed and the (fixed frame of reference) key set is
+    // rebuilt from the current viewport's targets.  This is done at the seam
+    // where the invalidated flag is consumed (and reset below), so during a
+    // drag it only happens when the throttled calculation actually runs -
+    // not every frame.  When not invalidated we keep the existing targets
+    // (possibly seeded by other viewports) and just fill/refresh them.
+    if (annotation.invalidated) {
+      // Capture the current targets first (reusing existing keys where the
+      // volume already has stats) so this viewport's volumes keep stable
+      // keys, then drop everything (removing stale/foreign volumes) and
+      // reseed just those targets.
+      const currentTargets = this.getMeasurementTargets(viewport, data);
+      for (const key of Object.keys(cachedStats)) {
+        delete cachedStats[key];
+      }
+      for (const key of Object.keys(data.cachedStats ?? {})) {
+        delete data.cachedStats[key];
+      }
+      for (const targetId of currentTargets) {
+        cachedStats[targetId] = {};
+      }
+    }
 
     const targetIds = Object.keys(cachedStats);
+    let isHandleOutsideAnyTarget = false;
 
     for (let i = 0; i < targetIds.length; i++) {
       const targetId = targetIds[i];
 
-      const image = this.getTargetImageData(targetId);
+      const source = measurementSourceForTarget(viewport, targetId);
+      const dicomSource = source?.kind === 'dicom' ? source : undefined;
+      const contentMode = csUtils.getViewportContentMode(viewport);
+      const isCurrentStackTarget =
+        targetId.startsWith('imageId:') &&
+        viewportSupportsImageSlices(viewport) &&
+        (!contentMode || contentMode === 'stack') &&
+        viewport.getCurrentImageId() === targetId.slice('imageId:'.length);
+      if (
+        targetId.startsWith('imageId:') &&
+        viewportSupportsImageSlices(viewport) &&
+        (!contentMode || contentMode === 'stack') &&
+        !isCurrentStackTarget
+      ) {
+        delete cachedStats[targetId];
+        continue;
+      }
+      const isQuantitative =
+        (!isCurrentStackTarget || !!source) &&
+        isQuantitativeMeasurementSource(source);
+      const image =
+        dicomSource?.imageData ??
+        (isCurrentStackTarget
+          ? source?.imageData
+          : this.getTargetImageData(targetId));
 
       // If image does not exists for the targetId, skip. This can be due
       // to various reasons such as if the target was a volumeViewport, and
       // the volumeViewport has been decached in the meantime.
       if (!image) {
+        // The key may have been created by another viewport that does have
+        // this volume - leave it in place so that viewport can compute it.
+        // Stale keys are cleared on annotation change, not here.
         continue;
       }
 
       const { dimensions, imageData, metadata, voxelManager } = image;
 
-      const indexHandles = worldHandles.map((worldHandle) =>
-        transformWorldToIndex(imageData, worldHandle)
+      const continuousIndexHandles = worldHandles.map((worldHandle) =>
+        transformWorldToIndexContinuous(imageData, worldHandle)
       );
-      const pos1Index = indexHandles[0].map(Math.floor);
-      const pos2Index = indexHandles[3].map(Math.floor);
+      const pos1Index = transformWorldToIndex(imageData, worldHandles[0]);
+      const pos2Index = transformWorldToIndex(imageData, worldHandles[3]);
 
       // Check if one of the indexes are inside the volume, this then gives us
       // Some area to do stats over.
 
-      if (this._isInsideVolume(pos1Index, pos2Index, dimensions)) {
-        this.isHandleOutsideImage = false;
+      const isHandleOutsideTarget = !this._isInsideVolume(
+        pos1Index,
+        pos2Index,
+        dimensions
+      );
+      isHandleOutsideAnyTarget ||= isHandleOutsideTarget;
 
+      if (!isHandleOutsideTarget) {
         // Calculate index bounds to iterate over
 
-        const iMin = Math.min(pos1Index[0], pos2Index[0]);
-        const iMax = Math.max(pos1Index[0], pos2Index[0]);
-
-        const jMin = Math.min(pos1Index[1], pos2Index[1]);
-        const jMax = Math.max(pos1Index[1], pos2Index[1]);
-
-        const kMin = Math.min(pos1Index[2], pos2Index[2]);
-        const kMax = Math.max(pos1Index[2], pos2Index[2]);
-
-        const boundsIJK = [
-          [iMin, iMax],
-          [jMin, jMax],
-          [kMin, kMax],
-        ] as [Types.Point2, Types.Point2, Types.Point2];
-
-        const handles = [pos1Index, pos2Index];
-        const calibrate = getCalibratedLengthUnitsAndScale(image, handles);
-
-        const width = RectangleROITool.calculateLengthInIndex(
-          calibrate,
-          indexHandles.slice(0, 2)
+        const calibrate = measurementROICalibration(
+          dicomSource,
+          image,
+          continuousIndexHandles
         );
-        const height = RectangleROITool.calculateLengthInIndex(
-          calibrate,
-          indexHandles.slice(2, 4)
-        );
-        const area = Math.abs(width * height);
+
+        const width = RectangleROITool.calculateLengthInIndex(calibrate, [
+          continuousIndexHandles[0],
+          continuousIndexHandles[1],
+        ]);
+        const height = RectangleROITool.calculateLengthInIndex(calibrate, [
+          continuousIndexHandles[0],
+          continuousIndexHandles[2],
+        ]);
+        const [origin, x, y] = continuousIndexHandles;
+        // Anisotropic world spacing makes rotated pixel-space edges oblique.
+        // Their length product is not the parallelogram's area.
+        const usePixelArea = calibrate.areaUnit === 'px²';
+        const useSpatialUltrasound =
+          'isSpatialUltrasound' in calibrate && calibrate.isSpatialUltrasound;
+        const indexX = vec3.subtract(vec3.create(), x, origin);
+        const indexY = vec3.subtract(vec3.create(), y, origin);
+        const area = usePixelArea
+          ? vec3.length(vec3.cross(vec3.create(), indexX, indexY))
+          : useSpatialUltrasound
+            ? Math.abs(
+                (x[0] - origin[0]) * (y[1] - origin[1]) -
+                  (x[1] - origin[1]) * (y[0] - origin[0])
+              ) /
+              (calibrate.scale * calibrate.scaleY)
+            : Math.abs(width * height);
         const { areaUnit } = calibrate;
 
         const pixelUnitsOptions = {
@@ -888,27 +1000,75 @@ class RectangleROITool extends AnnotationTool {
           ),
         };
 
-        const modalityUnit = getPixelValueUnits(
-          metadata.Modality,
-          annotation.metadata.referencedImageId,
-          pixelUnitsOptions
-        );
+        const modalityUnit = !isQuantitative
+          ? undefined
+          : dicomSource
+            ? dicomSource.rescaledUnits
+            : getPixelValueUnits(
+                metadata.Modality,
+                annotation.metadata.referencedImageId,
+                pixelUnitsOptions
+              );
 
-        let pointsInShape;
-        if (voxelManager) {
-          pointsInShape = voxelManager.forEach(
-            this.configuration.statsCalculator.statsCallback,
-            {
-              boundsIJK,
-              imageData,
-              returnPoints: this.configuration.storePointData,
+        // The older code walked the index bounding box and applied no shape
+        // test, which is exact only while the rectangle stays aligned with the
+        // index axes. A rotated or oblique rectangle over-counted its corners.
+        // The shared sampler tests the rectangle itself.
+        const pointsInShape = sampleAreaAnnotationVoxels({
+          annotation,
+          image,
+          // Statistics are over scalar values. A colour volume gives an
+          // RGB triple, which no statistic here consumes.
+          voxelManager: dicomSource
+            ? measurementVoxelManager(dicomSource)
+            : (voxelManager as Types.IVoxelManager<number>),
+          // The four corners bound the rectangle.
+          points: worldHandles as Types.Point3[],
+          createShape: ({ volume, planePoint, viewPlaneNormal }) => {
+            // points[0] and points[3] are opposite corners, so 0 to 1 and 0 to
+            // 2 are the two edges.
+            const majorAxis = vec3.sub(
+              vec3.create(),
+              worldHandles[1],
+              worldHandles[0]
+            ) as unknown as Types.Point3;
+            const majorHalfLength =
+              vec3.distance(worldHandles[0], worldHandles[1]) / 2;
+            const minorHalfLength =
+              vec3.distance(worldHandles[0], worldHandles[2]) / 2;
+            if (
+              !hasValidAreaAnnotationDimensions(
+                majorHalfLength,
+                minorHalfLength
+              )
+            ) {
+              return null;
             }
-          );
-        }
+
+            return createRectangleShape({
+              volume,
+              planePoint,
+              viewPlaneNormal,
+              centerWorld: vec3.lerp(
+                vec3.create(),
+                worldHandles[0],
+                worldHandles[3],
+                0.5
+              ) as unknown as Types.Point3,
+              majorAxis,
+              majorHalfLength,
+              minorHalfLength,
+            });
+          },
+          minimumPoints: 4,
+          onSample: this.configuration.statsCalculator.statsCallback,
+          storePointData: this.configuration.storePointData,
+        });
         const stats = this.configuration.statsCalculator.getStatistics();
 
         cachedStats[targetId] = {
           Modality: metadata.Modality,
+          isQuantitative,
           area,
           mean: stats.mean?.value,
           stdDev: stats.stdDev?.value,
@@ -920,22 +1080,63 @@ class RectangleROITool extends AnnotationTool {
           modalityUnit,
         };
       } else {
-        this.isHandleOutsideImage = true;
         cachedStats[targetId] = {
           Modality: metadata.Modality,
+          isQuantitative,
         };
       }
     }
 
+    // Aggregate every resolved measurement target so deletion under
+    // preventHandleOutsideImage is deterministic across fusion actor order.
+    this.isHandleOutsideImage = isHandleOutsideAnyTarget;
     const invalidated = annotation.invalidated;
     annotation.invalidated = false;
 
     // Dispatching annotation modified only if it was invalidated
-    if (invalidated) {
+    if (invalidated && !viewportCachedStats) {
       triggerAnnotationModified(annotation, element, ChangeTypes.StatsUpdated);
     }
 
     return cachedStats;
+  };
+
+  _calculateCachedStatsForViewport = (
+    annotation,
+    viewPlaneNormal,
+    viewUp,
+    enabledElement,
+    viewportCachedStats
+  ) => {
+    if (!this.configuration.calculateStats) {
+      return;
+    }
+    const wasInvalidated = annotation.invalidated;
+    if (wasInvalidated) {
+      invalidateViewportMeasurementStats(annotation);
+    }
+    this._calculateCachedStats(
+      annotation,
+      viewPlaneNormal,
+      viewUp,
+      enabledElement,
+      viewportCachedStats
+    );
+    for (const targetId of Object.keys(viewportCachedStats)) {
+      setViewportMeasurementStats(
+        annotation,
+        enabledElement.viewport,
+        targetId,
+        viewportCachedStats[targetId]
+      );
+    }
+    if (wasInvalidated) {
+      triggerAnnotationModified(
+        annotation,
+        enabledElement.viewport.element,
+        ChangeTypes.StatsUpdated
+      );
+    }
   };
 
   _isInsideVolume = (index1, index2, dimensions) => {
@@ -1004,43 +1205,6 @@ class RectangleROITool extends AnnotationTool {
 
     triggerAnnotationRenderForViewportIds([viewport.id]);
   };
-}
-
-/**
- * _getTextLines - Returns the Area, mean and std deviation of the area of the
- * target volume enclosed by the rectangle.
- *
- * @param data - The annotation tool-specific data.
- * @param targetId - The volumeId of the volume to display the stats for.
- */
-function defaultGetTextLines(data, targetId: string): string[] {
-  const cachedVolumeStats = data.cachedStats[targetId];
-  const { area, mean, max, stdDev, areaUnit, modalityUnit, min } =
-    cachedVolumeStats;
-
-  if (mean === undefined || mean === null) {
-    return;
-  }
-
-  const textLines: string[] = [];
-
-  if (csUtils.isNumber(area)) {
-    textLines.push(`Area: ${csUtils.roundNumber(area)} ${areaUnit}`);
-  }
-  if (csUtils.isNumber(mean)) {
-    textLines.push(`Mean: ${csUtils.roundNumber(mean)} ${modalityUnit}`);
-  }
-  if (csUtils.isNumber(max)) {
-    textLines.push(`Max: ${csUtils.roundNumber(max)} ${modalityUnit}`);
-  }
-  if (csUtils.isNumber(min)) {
-    textLines.push(`Min: ${csUtils.roundNumber(min)} ${modalityUnit}`);
-  }
-  if (csUtils.isNumber(stdDev)) {
-    textLines.push(`Std Dev: ${csUtils.roundNumber(stdDev)} ${modalityUnit}`);
-  }
-
-  return textLines;
 }
 
 export default RectangleROITool;

@@ -1,4 +1,9 @@
-import { BaseTool, AnnotationTool, AnnotationDisplayTool } from './base';
+import {
+  BaseTool,
+  AnnotationTool,
+  AnnotationDisplayTool,
+  measurementTargetFilters,
+} from './base';
 import PanTool from './PanTool';
 import TrackballRotateTool from './TrackballRotateTool';
 import VolumeCroppingTool from './VolumeCroppingTool';
@@ -10,6 +15,8 @@ import PlanarRotateTool from './PlanarRotateTool';
 import ZoomTool from './ZoomTool';
 import MIPJumpToClickTool from './MIPJumpToClickTool';
 import CrosshairsTool from './CrosshairsTool';
+import WorldCrosshairTool from './WorldCrosshairTool';
+import SliceIntersectionTool from './SliceIntersectionTool';
 import MagnifyTool from './MagnifyTool';
 import AdvancedMagnifyTool from './AdvancedMagnifyTool';
 import ReferenceLinesTool from './ReferenceLinesTool';
@@ -26,6 +33,7 @@ import LabelTool from './annotation/LabelTool';
 import LengthTool from './annotation/LengthTool';
 import HeightTool from './annotation/HeightTool';
 import ProbeTool from './annotation/ProbeTool';
+import PixelValueTool from './annotation/PixelValueTool';
 import DragProbeTool from './annotation/DragProbeTool';
 import RectangleROITool from './annotation/RectangleROITool';
 import EllipticalROITool from './annotation/EllipticalROITool';
@@ -46,6 +54,7 @@ import KeyImageTool from './annotation/KeyImageTool';
 import AnnotationEraserTool from './AnnotationEraserTool';
 import RegionSegmentTool from './annotation/RegionSegmentTool';
 import RegionSegmentPlusTool from './annotation/RegionSegmentPlusTool';
+import ClickSegmentTool from './annotation/ClickSegmentTool';
 import WholeBodySegmentTool from './annotation/WholeBodySegmentTool';
 import LabelmapBaseTool from './segmentation/LabelmapBaseTool';
 
@@ -72,6 +81,7 @@ export {
   BaseTool,
   AnnotationTool,
   AnnotationDisplayTool,
+  measurementTargetFilters,
   // Manipulation Tools
   PanTool,
   TrackballRotateTool,
@@ -87,6 +97,8 @@ export {
   ReferenceCursors,
   // Annotation Tools
   CrosshairsTool,
+  WorldCrosshairTool,
+  SliceIntersectionTool,
   ReferenceLinesTool,
   OverlayGridTool,
   SegmentationIntersectionTool,
@@ -95,6 +107,7 @@ export {
   LengthTool,
   HeightTool,
   ProbeTool,
+  PixelValueTool,
   RectangleROITool,
   EllipticalROITool,
   CircleROITool,
@@ -133,6 +146,7 @@ export {
   VolumeRotateTool,
   RegionSegmentTool,
   RegionSegmentPlusTool,
+  ClickSegmentTool,
   WholeBodySegmentTool,
   LabelmapBaseTool,
   SegmentBidirectionalTool,

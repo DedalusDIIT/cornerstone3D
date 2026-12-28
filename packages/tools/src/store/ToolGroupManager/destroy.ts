@@ -2,8 +2,7 @@
 import { state } from '../state';
 import destroyToolGroup from './destroyToolGroup';
 
-// ToolGroups function entirely by their "state" being queried and leveraged
-// removing a ToolGroup from state is equivalent to killing it.
+// Destroy each ToolGroup before clearing state so its tool instances can clean up.
 
 /**
  * Destroy all tool groups

@@ -1,6 +1,11 @@
 import type { DataSet } from 'dicom-parser';
 import type { Types } from '@cornerstonejs/core';
-import { Enums } from '@cornerstonejs/core';
+import { Enums, metaData } from '@cornerstonejs/core';
+import {
+  Enums as MetadataEnums,
+  utilities,
+  logging,
+} from '@cornerstonejs/metadata';
 import createImage from '../createImage';
 import { xhrRequest } from '../internal/index';
 import dataSetCacheManager from './dataSetCacheManager';
@@ -12,13 +17,18 @@ import type {
 import getPixelData from './getPixelData';
 import loadFileRequest from './loadFileRequest';
 import parseImageId from './parseImageId';
+import getDecodeTransferSyntax from './getDecodeTransferSyntax';
 
 const { ImageQualityStatus } = Enums;
+
+const log = logging.loaderLog.getLogger('wadouri');
+const { addDicomPart10Instance } = utilities;
+const NATURALIZED = MetadataEnums.MetadataModules.NATURALIZED;
 
 // add a decache callback function to clear out our dataSetCacheManager
 function addDecache(imageLoadObject: Types.IImageLoadObject, imageId: string) {
   imageLoadObject.decache = function () {
-    // console.log('decache');
+    // log.debug('decache');
     const parsedImageId = parseImageId(imageId);
 
     dataSetCacheManager.unload(parsedImageId.url);
@@ -56,11 +66,11 @@ function loadImageFromPromise(
     promise: undefined,
   };
 
-  imageLoadObject.promise = new Promise((resolve, reject) => {
-    dataSetPromise.then(
-      (dataSet /* , xhr*/) => {
+  imageLoadObject.promise = dataSetPromise.then(
+    async (dataSet) => {
+      try {
         const pixelData = getPixelData(dataSet, frame);
-        const transferSyntax = dataSet.string('x00020010');
+        const transferSyntax = getDecodeTransferSyntax(dataSet);
         const loadEnd = new Date().getTime();
         const imagePromise = createImage(
           imageId,
@@ -70,42 +80,25 @@ function loadImageFromPromise(
         );
 
         addDecache(imageLoadObject, imageId);
+        const image = (await imagePromise) as DICOMLoaderIImage;
+        image.data = dataSet;
+        const end = new Date().getTime();
 
-        imagePromise.then(
-          (image) => {
-            image = image as DICOMLoaderIImage;
-            image.data = dataSet;
-            image.sharedCacheKey = sharedCacheKey;
-            const end = new Date().getTime();
-
-            image.loadTimeInMS = loadEnd - start;
-            image.totalTimeInMS = end - start;
-            image.imageQualityStatus = ImageQualityStatus.FULL_RESOLUTION;
-            if (
-              callbacks !== undefined &&
-              callbacks.imageDoneCallback !== undefined
-            ) {
-              callbacks.imageDoneCallback(image);
-            }
-            resolve(image);
-          },
-          function (error) {
-            // Reject the error, and the dataSet
-            reject({
-              error,
-              dataSet,
-            });
-          }
-        );
-      },
-      function (error) {
-        // Reject the error
-        reject({
-          error,
-        });
+        image.loadTimeInMS = loadEnd - start;
+        image.totalTimeInMS = end - start;
+        image.imageQualityStatus = ImageQualityStatus.FULL_RESOLUTION;
+        if (callbacks?.imageDoneCallback) {
+          callbacks.imageDoneCallback(image);
+        }
+        return image;
+      } catch (error) {
+        throw { error, dataSet };
       }
-    );
-  });
+    },
+    (error) => {
+      throw { error };
+    }
+  );
 
   return imageLoadObject;
 }
@@ -114,7 +107,7 @@ function loadImageFromDataSet(
   dataSet,
   imageId: string,
   frame = 0,
-  sharedCacheKey: string,
+  _sharedCacheKey,
   options
 ): Types.IImageLoadObject {
   const start = new Date().getTime();
@@ -127,7 +120,7 @@ function loadImageFromDataSet(
 
       try {
         const pixelData = getPixelData(dataSet, frame);
-        const transferSyntax = dataSet.string('x00020010');
+        const transferSyntax = getDecodeTransferSyntax(dataSet);
 
         imagePromise = createImage(imageId, pixelData, transferSyntax, options);
       } catch (error) {
@@ -169,62 +162,193 @@ function getLoaderForScheme(scheme: string): LoadRequestFunction {
   }
 }
 
-function loadImage(
+const asByteArray = (data) =>
+  data instanceof ArrayBuffer ? new Uint8Array(data) : data;
+
+function concatPixelData(pixelData) {
+  // Single buffer case
+  if (!Array.isArray(pixelData)) {
+    return asByteArray(pixelData);
+  }
+
+  if (pixelData.length === 0) {
+    return undefined;
+  }
+
+  if (pixelData.length === 1) {
+    return asByteArray(pixelData[0]);
+  }
+
+  // Concatenate multiple frames
+  let totalLength = 0;
+  for (const frame of pixelData) {
+    totalLength += asByteArray(frame).length;
+  }
+
+  const result = new Uint8Array(totalLength);
+  let offset = 0;
+  for (const frame of pixelData) {
+    const view = asByteArray(frame);
+    result.set(view, offset);
+    offset += view.length;
+  }
+  return result;
+}
+
+/**
+ * Loads an image from the NATURALIZED path: ensures NATURALIZED is populated (fetch +
+ * addDicomPart10Instance when needed), gets frame pixel data via getMetaData(MetadataModules.COMPRESSED_FRAME_DATA, imageId, `{ frameIndex }`),
+ * then creates IImage. Does not use dataSetCacheManager.
+ */
+function loadImageFromNaturalizedMetadata(
   imageId: string,
   options: DICOMLoaderImageOptions = {}
 ): Types.IImageLoadObject {
   const parsedImageId = parseImageId(imageId);
-
   options = Object.assign({}, options);
+  delete (options as Record<string, unknown>).loader;
 
-  // IMPORTANT: if you have a custom loader that you want to use for a specific
-  // scheme, you should create your own loader and register it with the scheme
-  // in the image loader, and NOT just pass it in as an option. This is because
-  // the scheme is used to determine the loader to use and is more maintainable
-
-  // The loader isn't transferable, so ensure it is deleted
-  delete options.loader;
-  // The options might have a loader above, but it is a loader into the cache,
-  // so not the scheme loader, which is separate and defined by the scheme here
   const schemeLoader = getLoaderForScheme(parsedImageId.scheme);
+  const requestedFrameIndex =
+    parsedImageId.pixelDataFrame ??
+    parsedImageId.frameResourcePixelDataFrame ??
+    0;
+  const baseImageId = `${parsedImageId.scheme}:${parsedImageId.url}`;
 
-  // if the dataset for this url is already loaded, use it, in case of multiframe
-  // images, we need to extract the frame pixelData from the dataset although the
-  // image is loaded
-  if (dataSetCacheManager.isLoaded(parsedImageId.url)) {
-    /**
-     * @todo The arguments to the dataSetCacheManager below are incorrect.
-     */
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const dataSet: DataSet = (dataSetCacheManager as any).get(
-      parsedImageId.url,
-      schemeLoader,
-      imageId
+  const promise = (async (): Promise<DICOMLoaderIImage> => {
+    const start = Date.now();
+    log.info(
+      '[dicomImageLoader/wadouri] loadImageFromNaturalizedMetadata: start',
+      {
+        imageId,
+        scheme: parsedImageId.scheme,
+        url: parsedImageId.url,
+        frameIndex: requestedFrameIndex,
+      }
     );
 
-    return loadImageFromDataSet(
-      dataSet,
+    let natural = metaData.get(NATURALIZED, baseImageId);
+    if (!natural) {
+      log.info(
+        '[dicomImageLoader/wadouri] loadImageFromNaturalizedMetadata: no NATURALIZED metadata, attempting to fetch and populate',
+        { imageId }
+      );
+
+      if (!schemeLoader) {
+        throw new Error(
+          `loadImageFromNaturalizedMetadata: no NATURALIZED cache and unknown scheme ${parsedImageId.scheme}`
+        );
+      }
+      const result = (await schemeLoader(parsedImageId.url, imageId)) as
+        | ArrayBuffer
+        | { arrayBuffer: ArrayBuffer };
+      const arrayBuffer =
+        result instanceof ArrayBuffer ? result : result.arrayBuffer;
+      natural = await addDicomPart10Instance(baseImageId, arrayBuffer);
+    }
+
+    const loadEnd = Date.now();
+
+    const numberOfFrames = Number(natural?.NumberOfFrames ?? 1);
+    if (
+      !Number.isSafeInteger(numberOfFrames) ||
+      numberOfFrames < 1 ||
+      requestedFrameIndex >= numberOfFrames
+    ) {
+      throw new Error(
+        `loadImageFromNaturalizedMetadata: frame ${requestedFrameIndex + 1} is outside the Part 10 instance (${numberOfFrames} frames)`
+      );
+    }
+    const frameIndex = requestedFrameIndex;
+    const frameData = metaData.getTyped(
+      MetadataEnums.MetadataModules.COMPRESSED_FRAME_DATA,
+      baseImageId,
+      { frameIndex }
+    );
+    if (!frameData) {
+      log.warn(
+        '[dicomImageLoader/wadouri] loadImageFromNaturalizedMetadata: no COMPRESSED_FRAME_DATA for imageId',
+        { imageId, frameIndex }
+      );
+
+      throw new Error(
+        `loadImageFromNaturalizedMetadata: no pixel data in NATURALIZED for imageId ${imageId}`
+      );
+    }
+
+    const { pixelData, transferSyntaxUid } = frameData;
+
+    const concatenatedPixelData = concatPixelData(pixelData);
+
+    const image = await createImage(
       imageId,
-      parsedImageId.pixelDataFrame,
-      parsedImageId.url,
+      concatenatedPixelData,
+      transferSyntaxUid,
       options
+    );
+    const end = Date.now();
+    const out = image as DICOMLoaderIImage;
+    out.imageQualityStatus = ImageQualityStatus.FULL_RESOLUTION;
+    out.data = natural;
+    out.loadTimeInMS = loadEnd - start;
+    out.totalTimeInMS = end - start;
+    return out;
+  })();
+
+  return { promise };
+}
+
+/**
+ * Legacy image loader entry point used when `useLegacyMetadataProvider` is true.
+ * This conforms to `Types.ImageLoaderFn` (imageId, options) and internally
+ * uses `dataSetCacheManager.load` plus `loadImageFromPromise`.
+ *
+ * @deprecated This loads images using the legacy URI loader, not the newer @cornerstonejs/metadata framework
+ */
+const loadImage = (
+  imageId: string,
+  options: DICOMLoaderImageOptions = {}
+): Types.IImageLoadObject => {
+  const parsedImageId = parseImageId(imageId);
+
+  const schemeLoader = getLoaderForScheme(parsedImageId.scheme);
+  if (!schemeLoader) {
+    throw new Error(
+      `wadouri loadImage: no loader for scheme '${parsedImageId.scheme}'`
     );
   }
 
-  // load the dataSet via the dataSetCacheManager
+  const frameIndex =
+    parsedImageId.pixelDataFrame !== undefined
+      ? parsedImageId.pixelDataFrame
+      : 0;
+
+  // For legacy wadouri, the shared cache key is the underlying URL without
+  // any frame parameter; multiframe helpers handle per-frame metadata.
+  const sharedCacheKey = parsedImageId.url;
+
   const dataSetPromise = dataSetCacheManager.load(
     parsedImageId.url,
     schemeLoader,
     imageId
-  );
+  ) as Promise<DataSet>;
 
   return loadImageFromPromise(
     dataSetPromise,
     imageId,
-    parsedImageId.pixelDataFrame,
-    parsedImageId.url,
+    frameIndex,
+    sharedCacheKey,
     options
   );
-}
+};
 
-export { loadImageFromPromise, getLoaderForScheme, loadImage };
+export {
+  loadImageFromPromise,
+  getLoaderForScheme,
+  loadImage,
+  loadImageFromNaturalizedMetadata,
+  loadImageFromDataSet,
+};
+
+export { loadMeasurementImageFromPart10 } from './loadMeasurementImageFromPart10';
+export type { MeasurementImageIdentity } from './loadMeasurementImageFromPart10';

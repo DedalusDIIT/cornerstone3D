@@ -19,6 +19,14 @@ const EDGE_FACES = [
   20, 21, 10, 4, 13, 23, 22, 14, 4, 12, 19, 18, 15,
 ];
 
+// Half-extent of the square main faces in geometry/model space (not pixels).
+const FACE_HALF_SIZE = 0.792;
+// Distance of the main faces from the center.
+const PHI = 1.4;
+
+/** Distance from the center to the farthest vertex, at scale 1. */
+export const BOUNDING_RADIUS = Math.hypot(PHI, FACE_HALF_SIZE, FACE_HALF_SIZE);
+
 function vtkRhombicuboctahedronSource(publicAPI, model) {
   model.classHierarchy.push('vtkRhombicuboctahedronSource');
 
@@ -35,35 +43,33 @@ function vtkRhombicuboctahedronSource(publicAPI, model) {
       }
     }
 
-    const phi = 1.4;
-    // Smaller main faces (0.75 vs 0.95) make edge and corner faces easier to click
-    const faceSize = 0.88;
+    const phi = PHI;
     const vertices = [];
 
-    vertices.push(-faceSize, -faceSize, -phi);
-    vertices.push(faceSize, -faceSize, -phi);
-    vertices.push(faceSize, faceSize, -phi);
-    vertices.push(-faceSize, faceSize, -phi);
-    vertices.push(-faceSize, -faceSize, phi);
-    vertices.push(faceSize, -faceSize, phi);
-    vertices.push(faceSize, faceSize, phi);
-    vertices.push(-faceSize, faceSize, phi);
-    vertices.push(-faceSize, -phi, -faceSize);
-    vertices.push(faceSize, -phi, -faceSize);
-    vertices.push(faceSize, -phi, faceSize);
-    vertices.push(-faceSize, -phi, faceSize);
-    vertices.push(-faceSize, phi, -faceSize);
-    vertices.push(faceSize, phi, -faceSize);
-    vertices.push(faceSize, phi, faceSize);
-    vertices.push(-faceSize, phi, faceSize);
-    vertices.push(-phi, -faceSize, -faceSize);
-    vertices.push(-phi, -faceSize, faceSize);
-    vertices.push(-phi, faceSize, faceSize);
-    vertices.push(-phi, faceSize, -faceSize);
-    vertices.push(phi, -faceSize, -faceSize);
-    vertices.push(phi, -faceSize, faceSize);
-    vertices.push(phi, faceSize, faceSize);
-    vertices.push(phi, faceSize, -faceSize);
+    vertices.push(-FACE_HALF_SIZE, -FACE_HALF_SIZE, -phi);
+    vertices.push(FACE_HALF_SIZE, -FACE_HALF_SIZE, -phi);
+    vertices.push(FACE_HALF_SIZE, FACE_HALF_SIZE, -phi);
+    vertices.push(-FACE_HALF_SIZE, FACE_HALF_SIZE, -phi);
+    vertices.push(-FACE_HALF_SIZE, -FACE_HALF_SIZE, phi);
+    vertices.push(FACE_HALF_SIZE, -FACE_HALF_SIZE, phi);
+    vertices.push(FACE_HALF_SIZE, FACE_HALF_SIZE, phi);
+    vertices.push(-FACE_HALF_SIZE, FACE_HALF_SIZE, phi);
+    vertices.push(-FACE_HALF_SIZE, -phi, -FACE_HALF_SIZE);
+    vertices.push(FACE_HALF_SIZE, -phi, -FACE_HALF_SIZE);
+    vertices.push(FACE_HALF_SIZE, -phi, FACE_HALF_SIZE);
+    vertices.push(-FACE_HALF_SIZE, -phi, FACE_HALF_SIZE);
+    vertices.push(-FACE_HALF_SIZE, phi, -FACE_HALF_SIZE);
+    vertices.push(FACE_HALF_SIZE, phi, -FACE_HALF_SIZE);
+    vertices.push(FACE_HALF_SIZE, phi, FACE_HALF_SIZE);
+    vertices.push(-FACE_HALF_SIZE, phi, FACE_HALF_SIZE);
+    vertices.push(-phi, -FACE_HALF_SIZE, -FACE_HALF_SIZE);
+    vertices.push(-phi, -FACE_HALF_SIZE, FACE_HALF_SIZE);
+    vertices.push(-phi, FACE_HALF_SIZE, FACE_HALF_SIZE);
+    vertices.push(-phi, FACE_HALF_SIZE, -FACE_HALF_SIZE);
+    vertices.push(phi, -FACE_HALF_SIZE, -FACE_HALF_SIZE);
+    vertices.push(phi, -FACE_HALF_SIZE, FACE_HALF_SIZE);
+    vertices.push(phi, FACE_HALF_SIZE, FACE_HALF_SIZE);
+    vertices.push(phi, FACE_HALF_SIZE, -FACE_HALF_SIZE);
 
     let textureCoords = null;
     if (model.generate3DTextureCoordinates) {

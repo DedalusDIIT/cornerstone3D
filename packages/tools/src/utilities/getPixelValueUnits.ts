@@ -8,7 +8,7 @@ type pixelUnitsOptions = {
 function getPixelValueUnitsImageId(
   imageId: string,
   options: pixelUnitsOptions
-): string {
+): string | undefined {
   const generalSeriesModule = metaData.get('generalSeriesModule', imageId);
   return getPixelValueUnits(generalSeriesModule.modality, imageId, options);
 }
@@ -24,8 +24,13 @@ function getPixelValueUnits(
   modality: string,
   imageId: string,
   options: pixelUnitsOptions
-): string {
+): string | undefined {
   if (modality === 'CT') {
+    const rescaleType = metaData.get('modalityLutModule', imageId)?.rescaleType;
+    if (typeof rescaleType === 'string') {
+      const unit = rescaleType.trim();
+      return !unit || unit.toUpperCase() === 'US' ? undefined : unit;
+    }
     return 'HU';
   } else if (modality === 'PT') {
     return _handlePTModality(imageId, options);

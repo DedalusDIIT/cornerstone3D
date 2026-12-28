@@ -213,16 +213,17 @@ describe('parseImageId', () => {
     expect(result.pixelDataFrame).toBe(0);
   });
 
-  it('parses a dicomweb scheme url with no "frame=" query param unaffected', () => {
+  it('parses a dicomweb frame resource path without a frame query param', () => {
     const result = parseImageId(
       'dicomweb:http://x/studies/1/series/2/instances/3/frames/4'
     );
 
     expect(result).toEqual({
       scheme: 'dicomweb',
-      url: 'http://x/studies/1/series/2/instances/3/frames/4',
-      frame: undefined,
-      pixelDataFrame: undefined,
+      url: 'http://x/studies/1/series/2/instances/3',
+      frame: 4,
+      pixelDataFrame: 3,
+      frameResourcePixelDataFrame: 3,
     });
   });
 });

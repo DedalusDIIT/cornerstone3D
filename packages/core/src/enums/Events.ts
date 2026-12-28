@@ -156,6 +156,8 @@ enum Events {
    * and see what event detail is included in {@link EventTypes.ImageCacheImageAddedEventDetail | ImageCacheAdded Event Detail }
    */
   IMAGE_CACHE_IMAGE_ADDED = 'CORNERSTONE_IMAGE_CACHE_IMAGE_ADDED',
+  /** Fires when an image gains its first pin or loses its last pin. */
+  IMAGE_CACHE_IMAGE_PIN_CHANGED = 'CORNERSTONE_IMAGE_CACHE_IMAGE_PIN_CHANGED',
   /**
    * Triggers on the eventTarget when an image is removed from the image cache
    *

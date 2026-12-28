@@ -15,6 +15,8 @@ interface ICachedImage {
    * though there might be an image instance associated with it.
    */
   imageLoadObject?: IImageLoadObject;
+  /** Cleanup owned by retained pixels, independent of a progressive reload. */
+  imageCleanupOwner?: IImageLoadObject;
   loaded: boolean;
   sharedCacheKey?: string;
   timeStamp: number;

@@ -248,6 +248,16 @@ interface ImageCacheImageAddedEventDetail {
 }
 
 /**
+ * IMAGE_CACHE_IMAGE_PIN_CHANGED Event's data
+ */
+interface ImageCacheImagePinChangedEventDetail {
+  /** the image id */
+  imageId: string;
+  /** whether the image has at least one pin */
+  pinned: boolean;
+}
+
+/**
  * CACHE_SIZE_EXCEEDED Event's data
  */
 interface CacheSizeExceededEventDetail {
@@ -451,6 +461,12 @@ type ImageCacheImageAddedEvent =
   CustomEventType<ImageCacheImageAddedEventDetail>;
 
 /**
+ * IMAGE_CACHE_IMAGE_PIN_CHANGED Event type
+ */
+type ImageCacheImagePinChangedEvent =
+  CustomEventType<ImageCacheImagePinChangedEventDetail>;
+
+/**
  * CACHE_SIZE_EXCEEDED Event type
  */
 type CacheSizeExceededEvent = CustomEventType<CacheSizeExceededEventDetail>;
@@ -572,6 +588,8 @@ export type {
   VolumeLoadedFailedEventDetail,
   ImageCacheImageAddedEvent,
   ImageCacheImageAddedEventDetail,
+  ImageCacheImagePinChangedEvent,
+  ImageCacheImagePinChangedEventDetail,
   CacheSizeExceededEvent,
   CacheSizeExceededEventDetail,
   ImageCacheImageRemovedEvent,

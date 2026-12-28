@@ -26,7 +26,7 @@ export default function convertPaletteColor(
   imageFrame: Types.IImageFrame,
   colorBuffer: ByteArray,
   useRGBA: boolean
-): Promise<void> {
+): void {
   const numPixels = imageFrame.columns * imageFrame.rows;
   const pixelData = imageFrame.pixelData;
 

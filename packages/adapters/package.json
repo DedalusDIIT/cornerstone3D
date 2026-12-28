@@ -98,9 +98,9 @@
     "ndarray": "1.0.19"
   },
   "devDependencies": {
-    "@cornerstonejs/core": "5.29.5",
+    "@cornerstonejs/core": "workspace:@dedalusdiit/cornerstone3d-core@*",
     "@cornerstonejs/metadata": "5.29.5",
-    "@cornerstonejs/tools": "5.29.5",
+    "@cornerstonejs/tools": "workspace:@dedalusdiit/cornerstone3d-tools@*",
     "@dcmjs-org/core": "1.1.0",
     "@dcmjs-org/dcmjs": "1.1.0",
     "@dcmjs-org/legacy": "1.1.0"

@@ -63,6 +63,48 @@ describe('Rectangle ROI area', () => {
     expect(annotation.data.cachedStats[targetId].area).toBeCloseTo(27 * 16);
   });
 
+  it('uses both ultrasound pixel scales for a rotated rectangle area', () => {
+    const statsCallback = jest.fn();
+    const image = {
+      ...createImage(statsCallback),
+      dimensions: [100, 100, 1],
+      spacing: [1, 1, 1],
+      hasPixelSpacing: false,
+      imageData: { worldToIndex: ([x, y, z]) => [x, y, z] },
+      metadata: { Modality: 'US' },
+      calibration: {
+        sequenceOfUltrasoundRegions: [
+          {
+            regionLocationMinX0: 0,
+            regionLocationMaxX1: 10,
+            regionLocationMinY0: 0,
+            regionLocationMaxY1: 10,
+            physicalUnitsXDirection: 3,
+            physicalUnitsYDirection: 3,
+            physicalDeltaX: 0.1,
+            physicalDeltaY: 0.2,
+          },
+        ],
+      },
+    };
+    const tool = createTool(statsCallback);
+    tool.getTargetImageData = () => image;
+    const annotation = createAnnotation();
+    annotation.data.handles.points = [
+      [3, 3, 0],
+      [5, 5, 0],
+      [1, 5, 0],
+      [3, 7, 0],
+    ];
+
+    tool._calculateCachedStats(annotation, [0, 0, 1], [0, 1, 0], {
+      viewport: { element: document.createElement('div') },
+    });
+
+    expect(annotation.data.cachedStats[targetId].areaUnit).toBe('mm²');
+    expect(annotation.data.cachedStats[targetId].area).toBeCloseTo(16);
+  });
+
   it('samples only the voxel centres inside the rectangle', () => {
     // The rectangle spans 2..29 mm in x and 2..18 mm in y. Voxel centres sit
     // at multiples of 5 mm, so i covers 1..5 and j covers 1..3, and the count

@@ -129,7 +129,16 @@ function collectModifiedEvents(fn) {
  * computes only the geometry.
  */
 function renderCircleROI(tool, annotation) {
-  const viewport = { ...createViewport(), getRenderingEngine: () => ({}) };
+  const viewport = {
+    ...createViewport(),
+    getRenderingEngine: () => ({}),
+    getCurrentImageId: () => 'ct',
+    getCurrentImageIdIndex: () => 0,
+    getImageIds: () => ['ct'],
+    hasImageURI: (imageURI) => imageURI === 'ct',
+    getCornerstoneImage: () => ({ imageId: 'ct' }),
+    getImageData: () => createImage([3, 3, 1]),
+  };
   getAnnotations.mockReturnValue([annotation]);
   tool.filterInteractableAnnotationsForElement = (_element, list) => list;
   tool.getAnnotationStyle = () => ({});
@@ -280,7 +289,7 @@ describe('measurement target regressions', () => {
     }
   );
 
-  it('renders a complete SR Circle ROI with the stored stats', () => {
+  it('renders a complete explicitly quantitative SR Circle ROI with the stored stats', () => {
     const tool = new CircleROITool();
     const entry = {
       area: 12,
@@ -289,6 +298,7 @@ describe('measurement target regressions', () => {
       mean: 40,
       max: 90,
       stdDev: 5,
+      isQuantitative: true,
     };
     const annotation = {
       annotationUID: 'sr-circle',
@@ -309,6 +319,33 @@ describe('measurement target regressions', () => {
     expect(annotation.data.cachedStats['imageId:ct']).toBe(entry);
     expect(entry.area).toBe(12);
     expect(changeTypes).toEqual([]);
+  });
+
+  it('recalculates complete unmarked legacy Circle ROI stats instead of trusting JPEG intensities', () => {
+    const tool = new CircleROITool();
+    const entry = { ...completeStats(), radius: 2 };
+    const annotation = {
+      annotationUID: 'legacy-circle',
+      data: {
+        cachedStats: { 'imageId:ct': entry },
+        handles: {
+          points: [
+            [5, 5, 0],
+            [6, 5, 0],
+          ],
+        },
+      },
+      metadata: {},
+    };
+
+    const changeTypes = renderCircleROI(tool, annotation);
+    const stats = annotation.data.cachedStats['imageId:ct'];
+
+    expect(stats).not.toBe(entry);
+    expect(stats.area).toBeCloseTo(Math.PI);
+    expect(stats.mean).toBeUndefined();
+    expect(stats.isQuantitative).toBe(false);
+    expect(changeTypes).toEqual(['StatsUpdated']);
   });
 
   it('computes a closed SR freehand ROI without intensity stats', () => {

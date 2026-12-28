@@ -110,7 +110,11 @@ export function createMultiResultLine(
     if (isEqual(lastValue, attributeValue) && lastUnit === unitValue) {
       continue;
     }
-    result.push(`${csUtils.roundNumber(attributeValue)} ${unitValue}`);
+    result.push(
+      [csUtils.roundNumber(attributeValue), unitValue]
+        .filter((part) => part !== undefined && part !== null && part !== '')
+        .join(' ')
+    );
     lastValue = attributeValue;
     lastUnit = unitValue;
   }

@@ -14,6 +14,7 @@ export interface ROICachedStatsByTargetId {
 }
 
 export type ROICachedStats = CachedStats & {
+  isQuantitative?: boolean;
   Modality: string;
   area: number | number[];
   areaUnit: string;
@@ -48,6 +49,7 @@ export interface ProbeAnnotation extends Annotation {
     handles: { points: Types.Point3[] };
     cachedStats: {
       [targetId: string]: CachedStats & {
+        isQuantitative?: boolean;
         Modality: string;
         index: Types.Point3;
         value: number;

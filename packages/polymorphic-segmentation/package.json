@@ -55,8 +55,8 @@
     "@icr/polyseg-wasm": "0.4.0"
   },
   "devDependencies": {
-    "@cornerstonejs/core": "5.29.5",
-    "@cornerstonejs/tools": "5.29.5"
+    "@cornerstonejs/core": "workspace:@dedalusdiit/cornerstone3d-core@*",
+    "@cornerstonejs/tools": "workspace:@dedalusdiit/cornerstone3d-tools@*"
   },
   "peerDependencies": {
     "@cornerstonejs/core": "5.29.5",

@@ -9,7 +9,6 @@ import {
 } from '@cornerstonejs/core';
 import type { Types } from '@cornerstonejs/core';
 
-import { getCalibratedLengthUnitsAndScale } from '../../utilities/getCalibratedUnits';
 import throttle from '../../utilities/throttle';
 import {
   addAnnotation,
@@ -52,8 +51,18 @@ import { getPixelValueUnits } from '../../utilities/getPixelValueUnits';
 import { viewportSupportsImageSlices } from '../../utilities/viewportCapabilities';
 import { isViewportPreScaled } from '../../utilities/viewport/isViewportPreScaled';
 import {
+  getViewportMeasurementStats,
+  getViewportMeasurementRenderStatsData,
+  invalidateViewportMeasurementStats,
+  measurementSourceForTarget,
+  isQuantitativeMeasurementSource,
+  measurementVoxelManager,
+  setViewportMeasurementStats,
+} from '../../utilities/measurementSourceForTarget';
+import {
   getCanvasCircleCorners,
   getCanvasCircleRadius,
+  getCirclePlaneBasis,
 } from '../../utilities/math/circle';
 import { getCanvasEllipseCorners } from '../../utilities/math/ellipse';
 import { BasicStatsCalculator } from '../../utilities/math/basic';
@@ -65,6 +74,10 @@ import {
 import getEllipseWorldCoordinates from '../../utilities/getEllipseWorldCoordinates';
 import sampleAreaAnnotationVoxels from '../../utilities/sampleAreaAnnotationVoxels';
 import { hasValidAreaAnnotationDimensions } from '../../utilities/areaAnnotationShapeUtils';
+import {
+  getCircleMeasurementCalibration,
+  getEllipseAreaAndPerimeter,
+} from '../../utilities/getCircleMeasurementGeometry';
 import { utilities as cornerstoneUtilities } from '@cornerstonejs/core';
 
 const cs3dLogger = cornerstoneUtilities.logger.toolsLog.getLogger(
@@ -162,7 +175,7 @@ class CircleROITool extends AnnotationTool {
     super(toolProps, defaultToolProps);
 
     this._throttledCalculateCachedStats = throttle(
-      this._calculateCachedStats,
+      this._calculateCachedStatsForViewport,
       100,
       { trailing: true }
     );
@@ -727,19 +740,34 @@ class CircleROITool extends AnnotationTool {
       // from the points.  Every filtered target gets seeded here, so a single
       // (eg fusion) viewport computes the stats for all of them even when no
       // other viewport has done so.
-      if (
-        this.ensureCachedStatsTargets(data, targetIds, this.statsNeedUpdate)
-      ) {
+      const viewportCachedStats: Record<string, Record<string, unknown>> = {};
+      let needsViewportStats = false;
+      for (const targetId of targetIds) {
+        const stats = getViewportMeasurementStats(
+          annotation,
+          viewport,
+          targetId
+        ) as Record<string, unknown> | undefined;
+        if (stats === undefined) {
+          viewportCachedStats[targetId] = {};
+          needsViewportStats = true;
+        } else {
+          viewportCachedStats[targetId] = stats;
+          needsViewportStats ||= this.statsNeedUpdate(stats);
+        }
+      }
+      if (needsViewportStats && !annotation.invalidated) {
         const wasInvalidated = annotation.invalidated;
-        this._calculateCachedStats(
+        this._calculateCachedStatsForViewport(
           annotation,
           viewport,
           renderingEngine,
-          enabledElement
+          enabledElement,
+          viewportCachedStats
         );
         if (
           !wasInvalidated &&
-          targetIds.some((id) => !this.statsNeedUpdate(data.cachedStats[id]))
+          targetIds.some((id) => !this.statsNeedUpdate(data.cachedStats?.[id]))
         ) {
           triggerAnnotationModified(
             annotation,
@@ -748,15 +776,12 @@ class CircleROITool extends AnnotationTool {
           );
         }
       } else if (annotation.invalidated) {
-        // A change - recompute (throttled, so slow stats are not recomputed
-        // every frame during a drag).  Clearing stale targets and rebuilding
-        // the cumulative key set is done inside _calculateCachedStats, gated
-        // by the invalidated flag.
         this._throttledCalculateCachedStats(
           annotation,
           viewport,
           renderingEngine,
-          enabledElement
+          enabledElement,
+          viewportCachedStats
         );
         // If the invalidated data is as a result of volumeViewport manipulation
         // of the tools, we need to invalidate the related viewports data, so that
@@ -887,7 +912,15 @@ class CircleROITool extends AnnotationTool {
       renderStatus = true;
 
       if (this.configuration.calculateStats) {
-        const textLines = this.configuration.getTextLines(data, targetIds);
+        const viewportData = getViewportMeasurementRenderStatsData(
+          annotation,
+          viewport,
+          targetIds
+        );
+        const textLines = this.configuration.getTextLines(
+          viewportData,
+          targetIds
+        );
         if (!textLines || textLines.length === 0) {
           continue;
         }
@@ -915,7 +948,8 @@ class CircleROITool extends AnnotationTool {
     annotation,
     viewport,
     _renderingEngine,
-    _enabledElement
+    _enabledElement,
+    viewportCachedStats?: Record<string, Record<string, unknown>>
   ) => {
     if (!this.configuration.calculateStats) {
       return;
@@ -930,14 +964,16 @@ class CircleROITool extends AnnotationTool {
     const canvasCoordinates = points.map((p) => viewport.worldToCanvas(p));
     const canvasCenter = canvasCoordinates[0] as Types.Point2;
     const canvasTop = canvasCoordinates[1] as Types.Point2;
-
     const [topLeftCanvas, bottomRightCanvas] = <Array<Types.Point2>>(
       getCanvasCircleCorners([canvasCenter, canvasTop])
     );
-
     const topLeftWorld = viewport.canvasToWorld(topLeftCanvas);
     const bottomRightWorld = viewport.canvasToWorld(bottomRightCanvas);
-    const { cachedStats } = data;
+
+    const cachedStats =
+      viewportCachedStats ?? (data.cachedStats as Record<string, unknown>);
+    const worldRadius = vec3.distance(points[0], points[1]);
+    const planeBasis = getCirclePlaneBasis(annotation.metadata);
 
     // On an actual change (invalidation) drop every cached target so stale
     // volumes are removed and the (fixed frame of reference) key set is
@@ -955,7 +991,12 @@ class CircleROITool extends AnnotationTool {
       for (const key of Object.keys(cachedStats)) {
         delete cachedStats[key];
       }
-      this.ensureCachedStatsTargets(data, currentTargets);
+      for (const key of Object.keys(data.cachedStats ?? {})) {
+        delete data.cachedStats[key];
+      }
+      for (const targetId of currentTargets) {
+        cachedStats[targetId] = {};
+      }
     }
 
     const targetIds = Object.keys(cachedStats);
@@ -963,7 +1004,31 @@ class CircleROITool extends AnnotationTool {
 
     for (let i = 0; i < targetIds.length; i++) {
       const targetId = targetIds[i];
-      const image = this.getTargetImageData(targetId);
+      const source = measurementSourceForTarget(viewport, targetId);
+      const dicomSource = source?.kind === 'dicom' ? source : undefined;
+      const contentMode = csUtils.getViewportContentMode(viewport);
+      const isCurrentStackTarget =
+        targetId.startsWith('imageId:') &&
+        viewportSupportsImageSlices(viewport) &&
+        (!contentMode || contentMode === 'stack') &&
+        viewport.getCurrentImageId() === targetId.slice('imageId:'.length);
+      if (
+        targetId.startsWith('imageId:') &&
+        viewportSupportsImageSlices(viewport) &&
+        (!contentMode || contentMode === 'stack') &&
+        !isCurrentStackTarget
+      ) {
+        delete cachedStats[targetId];
+        continue;
+      }
+      const isQuantitative =
+        (!isCurrentStackTarget || !!source) &&
+        isQuantitativeMeasurementSource(source);
+      const image =
+        dicomSource?.imageData ??
+        (isCurrentStackTarget
+          ? source?.imageData
+          : this.getTargetImageData(targetId));
 
       // If image does not exists for the targetId, skip. This can be due
       // to various reasons such as if the target was a volumeViewport, and
@@ -977,16 +1042,50 @@ class CircleROITool extends AnnotationTool {
 
       const { dimensions, imageData, metadata, voxelManager } = image;
 
-      const handles = points.map((point) => imageData.worldToIndex(point));
-      const calibrate = getCalibratedLengthUnitsAndScale(image, handles);
+      const {
+        handles,
+        calibrate,
+        basisIndices,
+        isSpatialUltrasound,
+        isUltrasoundPixelPlane,
+      } = getCircleMeasurementCalibration({
+        image,
+        dicomSource,
+        viewport,
+        canvasCenter,
+        canvasTop,
+        points,
+        worldRadius,
+        planeBasis,
+      });
       // Representation is either simplified 2 points or 5 points, so we need to slice the handles to get the correct handles
       const radius = CircleROITool.calculateLengthInIndex(
-        calibrate,
+        isUltrasoundPixelPlane
+          ? { ...calibrate, scale: 1, scaleY: 1, scaleZ: 1 }
+          : calibrate,
         handles.slice(0, 2)
       );
-      const area = Math.PI * radius * radius;
-      const perimeter = 2 * Math.PI * radius;
-      const isEmptyArea = radius === 0;
+      let area = Math.PI * radius * radius;
+      let perimeter = 2 * Math.PI * radius;
+      const usePlaneEllipse = isSpatialUltrasound || isUltrasoundPixelPlane;
+      if (usePlaneEllipse && basisIndices.length === 2) {
+        // The annotation-plane basis is independent of the current canvas
+        // projection and of which point on the circumference is the handle.
+        const scale = isSpatialUltrasound ? calibrate.scale : 1;
+        const scaleY = isSpatialUltrasound ? calibrate.scaleY : 1;
+        ({ area, perimeter } = getEllipseAreaAndPerimeter(
+          basisIndices,
+          handles[0],
+          scale,
+          scaleY
+        ));
+      } else if (usePlaneEllipse && worldRadius !== 0) {
+        // A single handle cannot establish the ellipse without its plane.
+        area = Number.NaN;
+        perimeter = Number.NaN;
+      }
+      const isEmptyArea =
+        radius === 0 || (usePlaneEllipse && !Number.isFinite(area));
       const { unit, areaUnit } = calibrate;
 
       // Generates a basic cached stats.
@@ -1012,6 +1111,7 @@ class CircleROITool extends AnnotationTool {
 
       cachedStats[targetId] = {
         Modality: metadata.Modality,
+        isQuantitative,
         area,
         isEmptyArea,
         areaUnit,
@@ -1021,12 +1121,11 @@ class CircleROITool extends AnnotationTool {
         statsArray,
       };
 
-      const pos1Index = transformWorldToIndex(imageData, topLeftWorld);
-      const pos2Index = transformWorldToIndex(imageData, bottomRightWorld);
-
       // Check if one of the indexes are inside the volume, this then gives us
       // Some area to do stats over.
 
+      const pos1Index = transformWorldToIndex(imageData, topLeftWorld);
+      const pos2Index = transformWorldToIndex(imageData, bottomRightWorld);
       const isHandleOutsideTarget = !BaseTool.isInsideVolume(dimensions, [
         pos1Index,
         pos2Index,
@@ -1043,23 +1142,28 @@ class CircleROITool extends AnnotationTool {
           ),
         };
 
-        const modalityUnit = getPixelValueUnits(
-          metadata.Modality,
-          annotation.metadata.referencedImageId,
-          pixelUnitsOptions
-        );
+        const modalityUnit = !isQuantitative
+          ? undefined
+          : dicomSource
+            ? dicomSource.rescaledUnits
+            : getPixelValueUnits(
+                metadata.Modality,
+                annotation.metadata.referencedImageId,
+                pixelUnitsOptions
+              );
 
         // A circle drawn on the viewport is a circle in the annotation
         // plane, whatever the orientation of that plane. The shared sampler
         // selects the voxels for it, so the selection matches the polyline
         // and rectangle tools, and it does not depend on the display.
-        const worldRadius = vec3.distance(points[0], points[1]);
         const pointsInShape = sampleAreaAnnotationVoxels({
           annotation,
           image,
           // Statistics are over scalar values. A colour volume gives an
           // RGB triple, which no statistic here consumes.
-          voxelManager: voxelManager as Types.IVoxelManager<number>,
+          voxelManager: dicomSource
+            ? measurementVoxelManager(dicomSource)
+            : (voxelManager as Types.IVoxelManager<number>),
           points: points as Types.Point3[],
           // The handles only touch the outline, and the `simplified`
           // representation keeps the centre and one handle, so the radius is
@@ -1084,9 +1188,12 @@ class CircleROITool extends AnnotationTool {
           storePointData: this.configuration.storePointData,
         });
         const stats = this.configuration.statsCalculator.getStatistics();
+        const previousStats = cachedStats[targetId];
 
         cachedStats[targetId] = {
-          ...cachedStats[targetId],
+          ...(previousStats && typeof previousStats === 'object'
+            ? previousStats
+            : {}),
           Modality: metadata.Modality,
           mean: stats.mean?.value,
           max: stats.max?.value,
@@ -1106,11 +1213,49 @@ class CircleROITool extends AnnotationTool {
     annotation.invalidated = false;
 
     // Dispatching annotation modified
-    if (wasInvalidated) {
+    if (wasInvalidated && !viewportCachedStats) {
       triggerAnnotationModified(annotation, element, ChangeTypes.StatsUpdated);
     }
 
     return cachedStats;
+  };
+
+  _calculateCachedStatsForViewport = (
+    annotation,
+    viewport,
+    renderingEngine,
+    enabledElement,
+    viewportCachedStats
+  ) => {
+    if (!this.configuration.calculateStats) {
+      return;
+    }
+    const wasInvalidated = annotation.invalidated;
+    if (wasInvalidated) {
+      invalidateViewportMeasurementStats(annotation);
+    }
+    this._calculateCachedStats(
+      annotation,
+      viewport,
+      renderingEngine,
+      enabledElement,
+      viewportCachedStats
+    );
+    for (const targetId of Object.keys(viewportCachedStats)) {
+      setViewportMeasurementStats(
+        annotation,
+        viewport,
+        targetId,
+        viewportCachedStats[targetId]
+      );
+    }
+    if (wasInvalidated) {
+      triggerAnnotationModified(
+        annotation,
+        viewport.element,
+        ChangeTypes.StatsUpdated
+      );
+    }
   };
 
   static hydrate = (
@@ -1204,14 +1349,14 @@ function defaultGetTextLines(data, targetIds: string[]): string[] {
   if (csUtils.isNumber(radius)) {
     const radiusLine = isEmptyArea
       ? `Radius: Oblique not supported`
-      : `Radius: ${csUtils.roundNumber(radius)} ${radiusUnit}`;
+      : `Radius: ${[csUtils.roundNumber(radius), radiusUnit].filter(Boolean).join(' ')}`;
     textLines.push(radiusLine);
   }
 
   if (csUtils.isNumber(area)) {
     const areaLine = isEmptyArea
       ? `Area: Oblique not supported`
-      : `Area: ${csUtils.roundNumber(area)} ${areaUnit}`;
+      : `Area: ${[csUtils.roundNumber(area), areaUnit].filter(Boolean).join(' ')}`;
     textLines.push(areaLine);
   }
 

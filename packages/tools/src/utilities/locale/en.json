@@ -1,0 +1,32 @@
+{
+  "measurement": {
+    "area": "A",
+    "average": "avg",
+    "circumference": "U",
+    "diameter": "d",
+    "isotropic": "isotropic",
+    "standardDeviation": "sd",
+    "max": "Max",
+    "min": "Min",
+    "radius": "Radius"
+  },
+  "unit": {
+    "pix": "pix",
+    "mm": "mm",
+    "cm": "cm",
+    "mm_prj": "mm (prj)",
+    "mm_est": "mm (prj/est)",
+    "mm_approx": "mm (approx)",
+    "mm_man": "mm (man)"
+  },
+  "calibration": {
+    "error": "Error",
+    "calibrated": "Calibrated",
+    "unknown": "Unknown",
+    "ultrasoundRegion": "US Region"
+  },
+  "message": {
+    "obliqueNotSupported": "Oblique not supported",
+    "incompleteAngle": "Incomplete Angle"
+  }
+}

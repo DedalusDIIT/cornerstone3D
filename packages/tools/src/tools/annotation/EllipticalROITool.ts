@@ -1,4 +1,8 @@
 import { AnnotationTool } from '../base';
+import {
+  formatMeasurementLabel,
+  formatObliqueLabel,
+} from '../../utilities/formatMeasurement';
 
 import {
   getEnabledElement,
@@ -1217,24 +1221,37 @@ function defaultGetTextLines(data, targetId): string[] {
 
   if (csUtils.isNumber(area)) {
     const areaLine = isEmptyArea
-      ? `Area: Oblique not supported`
-      : `Area: ${csUtils.roundNumber(area)} ${areaUnit}`;
+      ? formatObliqueLabel('measurement.area', 'Area')
+      : formatMeasurementLabel('measurement.area', 'Area', area, areaUnit);
     textLines.push(areaLine);
   }
 
   if (csUtils.isNumber(mean)) {
-    textLines.push(`Mean: ${csUtils.roundNumber(mean)} ${modalityUnit}`);
+    textLines.push(
+      formatMeasurementLabel('measurement.average', 'Mean', mean, modalityUnit)
+    );
   }
 
   if (csUtils.isNumber(max)) {
-    textLines.push(`Max: ${csUtils.roundNumber(max)} ${modalityUnit}`);
+    textLines.push(
+      formatMeasurementLabel('measurement.max', 'Max', max, modalityUnit)
+    );
   }
   if (csUtils.isNumber(min)) {
-    textLines.push(`Min: ${csUtils.roundNumber(min)} ${modalityUnit}`);
+    textLines.push(
+      formatMeasurementLabel('measurement.min', 'Min', min, modalityUnit)
+    );
   }
 
   if (csUtils.isNumber(stdDev)) {
-    textLines.push(`Std Dev: ${csUtils.roundNumber(stdDev)} ${modalityUnit}`);
+    textLines.push(
+      formatMeasurementLabel(
+        'measurement.standardDeviation',
+        'Std Dev',
+        stdDev,
+        modalityUnit
+      )
+    );
   }
 
   return textLines;

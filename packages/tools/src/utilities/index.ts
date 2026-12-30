@@ -87,6 +87,7 @@ export type {
 } from './resolveMeasurementSource';
 
 export * from './defaultGetTextLines';
+export * from './localization';
 
 export {
   math,

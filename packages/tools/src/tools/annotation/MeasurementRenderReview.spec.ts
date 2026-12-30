@@ -10,6 +10,7 @@ import {
   setViewportMeasurementStats,
 } from '../../utilities/measurementSourceForTarget';
 import { defaultAreaGetTextLines } from '../../utilities/defaultGetTextLines';
+import { setLocale } from '../../utilities/localization';
 import ProbeTool from './ProbeTool';
 import CircleROITool from './CircleROITool';
 import RectangleROITool from './RectangleROITool';
@@ -212,8 +213,8 @@ describe('measurement render regressions', () => {
     );
     expect(drawEllipseByCoordinates).toHaveBeenCalled();
     expect(text.mock.calls[0][0].textLines).toEqual([
-      'Radius: 2.00 px',
-      'Area: 12.6 px²',
+      'Radius: 2 pix',
+      'A: 12,56 pix²',
     ]);
   });
 
@@ -242,7 +243,7 @@ describe('measurement render regressions', () => {
       true
     );
     expect(drawRectByCoordinates).toHaveBeenCalled();
-    expect(text.mock.calls[0][0].textLines).toEqual(['Area: 4.00 px²']);
+    expect(text.mock.calls[0][0].textLines).toEqual(['A: 4 pix²']);
   });
 
   it('omits absent units in probe, circle and shared ROI formatters', () => {
@@ -261,13 +262,43 @@ describe('measurement render regressions', () => {
         { cachedStats: { [target]: { area: 4, mean: 7 } } },
         target
       )
-    ).toEqual(['Area: 4.00', 'Mean: 7.00']);
+    ).toEqual(['A: 4', 'avg: 7']);
     const circle = new CircleROITool();
     expect(
       circle.configuration.getTextLines(
         { cachedStats: { [target]: { radius: 2, area: 4 } } },
         [target]
       )
-    ).toEqual(['Radius: 2.00', 'Area: 4.00']);
+    ).toEqual(['Radius: 2', 'A: 4']);
+  });
+
+  it('localizes annotation text without changing cached measurements', () => {
+    const data = {
+      cachedStats: {
+        [target]: {
+          area: 1234.56,
+          areaUnit: 'mm² Proj',
+          mean: 7.5,
+          modalityUnit: 'HU',
+        },
+      },
+    };
+    const original = JSON.parse(JSON.stringify(data));
+
+    try {
+      setLocale('de');
+      expect(defaultAreaGetTextLines(data, target)).toEqual([
+        'A: 1 234,56 mm² (prj)',
+        'avg: 7,5 HU',
+      ]);
+      setLocale('es');
+      expect(defaultAreaGetTextLines(data, target)).toEqual([
+        'A: 1 234,56 mm² (pry)',
+        'M: 7,5 HU',
+      ]);
+      expect(data).toEqual(original);
+    } finally {
+      setLocale('en');
+    }
   });
 });

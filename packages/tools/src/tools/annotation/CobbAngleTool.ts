@@ -1,4 +1,5 @@
 import { vec3 } from 'gl-matrix';
+import { localizeNumber } from '../../utilities/localization';
 import { ChangeTypes, Events } from '../../enums';
 import { getEnabledElement } from '@cornerstonejs/core';
 import type { Types } from '@cornerstonejs/core';
@@ -889,7 +890,7 @@ class CobbAngleTool extends AnnotationTool {
         const arc1TextBoxUID = 'arcAngle1';
 
         const arc1TextLine = [
-          `${arc1Angle.toFixed(2)} ${String.fromCharCode(176)}`,
+          `${localizeNumber(arc1Angle)} ${String.fromCharCode(176)}`,
         ];
 
         const arch1TextPosCanvas = midPoint2(arc1Start, arc1End);
@@ -909,7 +910,7 @@ class CobbAngleTool extends AnnotationTool {
         const arc2TextBoxUID = 'arcAngle2';
 
         const arc2TextLine = [
-          `${arc2Angle.toFixed(2)} ${String.fromCharCode(176)}`,
+          `${localizeNumber(arc2Angle)} ${String.fromCharCode(176)}`,
         ];
 
         const arch2TextPosCanvas = midPoint2(arc2Start, arc2End);
@@ -1211,7 +1212,7 @@ function defaultGetTextLines(data, targetId): string[] {
     return;
   }
 
-  const textLines = [`${angle.toFixed(2)} ${String.fromCharCode(176)}`];
+  const textLines = [`${localizeNumber(angle)} ${String.fromCharCode(176)}`];
 
   return textLines;
 }

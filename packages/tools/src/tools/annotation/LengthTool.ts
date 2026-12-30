@@ -1,7 +1,7 @@
 import { Events, ChangeTypes, MeasurementType } from '../../enums';
+import { formatMeasurementValue } from '../../utilities/formatMeasurement';
 import {
   getEnabledElement,
-  utilities as csUtils,
   utilities,
   getEnabledElementByViewportId,
 } from '@cornerstonejs/core';
@@ -843,7 +843,7 @@ function defaultGetTextLines(data, targetId): string[] {
     return;
   }
 
-  const textLines = [`${csUtils.roundNumber(length)} ${unit}`];
+  const textLines = [formatMeasurementValue(length, unit)];
 
   return textLines;
 }

@@ -14,16 +14,23 @@ The tools utilities expose a synchronous localization registry:
 import { utilities } from '@cornerstonejs/tools';
 
 utilities.setLocale('de');
-utilities.translate('isotropic', 'isotropic'); // isotrop
-utilities.registerLocale('de', { isotropic: 'Isotrop' }); // override
+utilities.translate('measurement.isotropic', 'isotropic'); // isotrop
+utilities.registerLocale('de', { measurement: { isotropic: 'Isotrop' } });
+utilities.registerLocale('de', { measurement: { max: 'Maximum' } });
+utilities.translate('measurement.max', 'Max'); // Maximum
 ```
 
 English, German, Spanish, French, Italian, Dutch and Portuguese legacy tool
 strings are built in. The active locale defaults to `en`. Registering a locale merges its translations
-with existing entries, replacing keys supplied again. Locale identifiers are
+with existing entries, including nested objects, replacing keys supplied again.
+Nested translations use dot-separated lookup keys. Locale identifiers are
 canonicalized BCP 47 language tags. Missing keys fall back to parent locales,
 registered English translations, and finally the supplied English default.
+Spanish, French, Italian, Dutch and Portuguese currently contain only their
+legacy translations; other strings fall back to English.
 Unregistered locales are permitted and use the same fallback.
 
-These utilities do not yet localize tool displays, format measurements or
-trigger viewport renders.
+Measurement readouts use space grouping and a comma decimal separator in every
+locale, with up to three fractional digits. Changing the active locale affects
+subsequent renders; it does not automatically trigger viewport renders. Custom
+tool text callbacks remain responsible for their own localization.

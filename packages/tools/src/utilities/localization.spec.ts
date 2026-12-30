@@ -1,5 +1,6 @@
 import {
   getLocale,
+  localizeNumber,
   registerLocale,
   setLocale,
   translate,
@@ -23,8 +24,8 @@ describe('localization', () => {
     (locale, isotropic, estimatedUnit) => {
       setLocale(locale);
 
-      expect(translate('isotropic', 'fallback')).toBe(isotropic);
-      expect(translate('mm_est', 'fallback')).toBe(estimatedUnit);
+      expect(translate('measurement.isotropic', 'fallback')).toBe(isotropic);
+      expect(translate('unit.mm_est', 'fallback')).toBe(estimatedUnit);
     }
   );
 
@@ -43,19 +44,19 @@ describe('localization', () => {
     expect(translate('customArea', 'Area')).toBe('Fläche');
     expect(translate('mean', 'Mean')).toBe('Mittelwert');
 
-    registerLocale('de', { isotropic: 'Angepasst' });
-    expect(translate('isotropic', 'Isotropic')).toBe('Angepasst');
+    registerLocale('de', { measurement: { isotropic: 'Angepasst' } });
+    expect(translate('measurement.isotropic', 'Isotropic')).toBe('Angepasst');
   });
 
   it('falls back from a regional locale to its parent, English and the default', () => {
-    registerLocale('es', { area: 'Área' });
+    registerLocale('es', { measurement: { area: 'Área' } });
     registerLocale('es-MX', { mean: 'Promedio' });
     registerLocale('en', { maximum: 'Maximum' });
     setLocale('es-mx');
 
     expect(getLocale()).toBe('es-MX');
     expect(translate('mean', 'Mean')).toBe('Promedio');
-    expect(translate('area', 'Area')).toBe('Área');
+    expect(translate('measurement.area', 'Area')).toBe('Área');
     expect(translate('maximum', 'Max')).toBe('Maximum');
     expect(translate('missing', 'Fallback')).toBe('Fallback');
   });
@@ -74,4 +75,18 @@ describe('localization', () => {
     expect(() => registerLocale('not a locale', {})).toThrow(RangeError);
     expect(getLocale()).toBe('de');
   });
+
+  it.each(['en', 'de', 'es', 'fr', 'it', 'nl', 'pt'])(
+    'formats measurements using the legacy convention for %s',
+    (locale) => {
+      setLocale(locale);
+      expect(localizeNumber(1000000.09)).toBe('1 000 000,09');
+      expect(localizeNumber(1000.9)).toBe('1 000,9');
+      expect(localizeNumber(1000000)).toBe('1 000 000');
+      expect(localizeNumber(0.012345678)).toBe('0,012');
+      expect(localizeNumber(0.0001)).toBe('0');
+      expect(localizeNumber(1.9999)).toBe('2');
+      expect(localizeNumber(-1000.09)).toBe('-1 000,09');
+    }
+  );
 });

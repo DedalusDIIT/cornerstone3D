@@ -6,19 +6,20 @@ import it from './locale/it.json' with { type: 'json' };
 import nl from './locale/nl.json' with { type: 'json' };
 import pt from './locale/pt.json' with { type: 'json' };
 
-export type TranslationCatalog = Readonly<Record<string, string>>;
+export interface TranslationCatalog {
+  readonly [key: string]: string | TranslationCatalog;
+}
+
+type PartialCatalog<T> = {
+  [K in keyof T]?: T[K] extends string ? string : PartialCatalog<T[K]>;
+};
 
 const builtInLocales = { en, de, es, fr, it, nl, pt } satisfies Record<
   string,
-  Record<keyof typeof en, string>
+  PartialCatalog<typeof en>
 >;
 
-const catalogs = new Map<string, Map<string, string>>(
-  Object.entries(builtInLocales).map(([locale, translations]) => [
-    locale,
-    new Map(Object.entries(translations)),
-  ])
-);
+const catalogs = new Map<string, Map<string, string>>();
 let currentLocale = 'en';
 
 function canonicalizeLocale(locale: string): string {
@@ -26,20 +27,40 @@ function canonicalizeLocale(locale: string): string {
 }
 
 /**
- * Registers or extends a locale's translations. Existing keys are replaced.
+ * Registers or extends a locale's translations. Nested entries are merged and
+ * existing translation keys are replaced.
  */
 export function registerLocale(
   locale: string,
   translations: TranslationCatalog
 ): void {
   const canonicalLocale = canonicalizeLocale(locale);
-  const catalog = catalogs.get(canonicalLocale) ?? new Map<string, string>();
+  const catalog = new Map(catalogs.get(canonicalLocale));
 
-  for (const [key, value] of Object.entries(translations)) {
-    catalog.set(key, value);
-  }
+  addTranslations(catalog, translations);
 
   catalogs.set(canonicalLocale, catalog);
+}
+
+function addTranslations(
+  catalog: Map<string, string>,
+  translations: TranslationCatalog,
+  prefix = ''
+): void {
+  for (const [key, value] of Object.entries(translations)) {
+    const path = prefix ? `${prefix}.${key}` : key;
+    if (typeof value === 'string') {
+      catalog.set(path, value);
+    } else if (value && typeof value === 'object' && !Array.isArray(value)) {
+      addTranslations(catalog, value, path);
+    } else {
+      throw new TypeError(`Invalid translation at "${path}"`);
+    }
+  }
+}
+
+for (const [locale, translations] of Object.entries(builtInLocales)) {
+  registerLocale(locale, translations);
 }
 
 /**
@@ -51,6 +72,21 @@ export function setLocale(locale: string): void {
 
 export function getLocale(): string {
   return currentLocale;
+}
+
+const measurementNumberFormat = new Intl.NumberFormat('en-US', {
+  useGrouping: true,
+  maximumFractionDigits: 3,
+});
+
+/**
+ * Formats measurement values with the legacy space grouping and decimal comma.
+ */
+export function localizeNumber(value: number): string {
+  return measurementNumberFormat
+    .format(value)
+    .replace(/,/g, ' ')
+    .replace('.', ',');
 }
 
 /**

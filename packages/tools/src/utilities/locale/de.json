@@ -1,25 +1,32 @@
 {
-  "intlNumber": "{{ val, number(useGrouping: always) }}",
-  "area": "A",
-  "average": "avg",
-  "circumference": "U",
-  "diameter": "d",
-  "isotropic": "isotrop",
-  "standardDeviation": "sd",
-  "pix": "pix",
-  "mm": "mm",
-  "mm_prj": "mm (prj)",
-  "mm_est": "mm (prj/schätz)",
-  "mm_approx": "mm (approx)",
-  "mm_man": "mm (man)",
-  "measurement.area": "A",
-  "measurement.mean": "avg",
-  "measurement.max": "Max",
-  "measurement.min": "Min",
-  "measurement.stdDev": "sd",
-  "measurement.radius": "Radius",
-  "measurement.perimeter": "Umfang",
-  "measurement.length": "L",
-  "measurement.width": "B",
-  "measurement.obliqueNotSupported": "Schräge Ebene nicht unterstützt"
+  "measurement": {
+    "area": "A",
+    "average": "avg",
+    "circumference": "U",
+    "diameter": "d",
+    "isotropic": "isotrop",
+    "standardDeviation": "sd",
+    "max": "Max",
+    "min": "Min",
+    "radius": "Radius"
+  },
+  "unit": {
+    "pix": "pix",
+    "mm": "mm",
+    "cm": "cm",
+    "mm_prj": "mm (prj)",
+    "mm_est": "mm (prj/schätz)",
+    "mm_approx": "mm (approx)",
+    "mm_man": "mm (man)"
+  },
+  "calibration": {
+    "error": "Fehler",
+    "calibrated": "Kalibriert",
+    "unknown": "Unbekannt",
+    "ultrasoundRegion": "Ultraschallbereich"
+  },
+  "message": {
+    "obliqueNotSupported": "Schräge Ebene nicht unterstützt",
+    "incompleteAngle": "Unvollständiger Winkel"
+  }
 }

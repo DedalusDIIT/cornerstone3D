@@ -1,25 +1,18 @@
 {
-  "intlNumber": "{{ val, number(useGrouping: always) }}",
-  "area": "A",
-  "average": "M",
-  "circumference": "Crf",
-  "diameter": "d",
-  "isotropic": "isotropo",
-  "standardDeviation": "sd",
-  "pix": "pix",
-  "mm": "mm",
-  "mm_prj": "mm (proiett.)",
-  "mm_est": "mm (proiett./stima)",
-  "mm_approx": "mm (appros.)",
-  "mm_man": "mm (man)",
-  "measurement.area": "A",
-  "measurement.mean": "M",
-  "measurement.max": "Max",
-  "measurement.min": "Min",
-  "measurement.stdDev": "sd",
-  "measurement.radius": "Raggio",
-  "measurement.perimeter": "Perimetro",
-  "measurement.length": "L",
-  "measurement.width": "L",
-  "measurement.obliqueNotSupported": "Piano obliquo non supportato"
+  "measurement": {
+    "area": "A",
+    "average": "M",
+    "circumference": "Crf",
+    "diameter": "d",
+    "isotropic": "isotropo",
+    "standardDeviation": "sd"
+  },
+  "unit": {
+    "pix": "pix",
+    "mm": "mm",
+    "mm_prj": "mm (proiett.)",
+    "mm_est": "mm (proiett./stima)",
+    "mm_approx": "mm (appros.)",
+    "mm_man": "mm (man)"
+  }
 }

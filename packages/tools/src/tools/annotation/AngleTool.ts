@@ -1,4 +1,5 @@
 import { ChangeTypes, Events } from '../../enums';
+import { localizeNumber, translate } from '../../utilities/localization';
 import {
   getEnabledElement,
   utilities as csUtils,
@@ -913,12 +914,14 @@ function defaultGetTextLines(data, targetId): string[] {
 
   if (isNaN(angle)) {
     // The verbiage for incomplete angle is set in cachedStats
-    return [`${angle}`];
+    return [
+      angle === 'Incomplete Angle'
+        ? translate('message.incompleteAngle', angle)
+        : `${angle}`,
+    ];
   }
 
-  const textLines = [
-    `${csUtils.roundNumber(angle)} ${String.fromCharCode(176)}`,
-  ];
+  const textLines = [`${localizeNumber(angle)} ${String.fromCharCode(176)}`];
 
   return textLines;
 }

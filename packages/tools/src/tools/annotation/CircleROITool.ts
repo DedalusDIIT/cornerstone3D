@@ -1,4 +1,8 @@
 import { AnnotationTool, BaseTool, measurementTargetFilters } from '../base';
+import {
+  formatMeasurementLabel,
+  formatObliqueLabel,
+} from '../../utilities/formatMeasurement';
 import { vec2, vec3 } from 'gl-matrix';
 
 import {
@@ -1329,10 +1333,30 @@ class CircleROITool extends AnnotationTool {
   };
 
   static readonly CIRCLE_ROI_METRICS: MetricDefinition[] = [
-    { name: 'Mean', attribute: 'mean', unitAttribute: 'modalityUnit' },
-    { name: 'Max', attribute: 'max', unitAttribute: 'modalityUnit' },
-    { name: 'Min', attribute: 'min', unitAttribute: 'modalityUnit' },
-    { name: 'Std Dev', attribute: 'stdDev', unitAttribute: 'modalityUnit' },
+    {
+      name: 'Mean',
+      attribute: 'mean',
+      unitAttribute: 'modalityUnit',
+      translationKey: 'measurement.average',
+    },
+    {
+      name: 'Max',
+      attribute: 'max',
+      unitAttribute: 'modalityUnit',
+      translationKey: 'measurement.max',
+    },
+    {
+      name: 'Min',
+      attribute: 'min',
+      unitAttribute: 'modalityUnit',
+      translationKey: 'measurement.min',
+    },
+    {
+      name: 'Std Dev',
+      attribute: 'stdDev',
+      unitAttribute: 'modalityUnit',
+      translationKey: 'measurement.standardDeviation',
+    },
   ];
 
   static getTextLines = createGetTextLines(CircleROITool.CIRCLE_ROI_METRICS);
@@ -1348,15 +1372,20 @@ function defaultGetTextLines(data, targetIds: string[]): string[] {
 
   if (csUtils.isNumber(radius)) {
     const radiusLine = isEmptyArea
-      ? `Radius: Oblique not supported`
-      : `Radius: ${[csUtils.roundNumber(radius), radiusUnit].filter(Boolean).join(' ')}`;
+      ? formatObliqueLabel('measurement.radius', 'Radius')
+      : formatMeasurementLabel(
+          'measurement.radius',
+          'Radius',
+          radius,
+          radiusUnit
+        );
     textLines.push(radiusLine);
   }
 
   if (csUtils.isNumber(area)) {
     const areaLine = isEmptyArea
-      ? `Area: Oblique not supported`
-      : `Area: ${[csUtils.roundNumber(area), areaUnit].filter(Boolean).join(' ')}`;
+      ? formatObliqueLabel('measurement.area', 'Area')
+      : formatMeasurementLabel('measurement.area', 'Area', area, areaUnit);
     textLines.push(areaLine);
   }
 

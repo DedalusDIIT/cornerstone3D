@@ -1,4 +1,6 @@
 import { utilities as csUtils } from '@cornerstonejs/core';
+import { localizeNumber, translate } from './localization';
+import { localizeUnit } from './localizeUnit';
 
 const { isEqual } = csUtils;
 
@@ -6,14 +8,40 @@ export interface MetricDefinition {
   name: string;
   attribute: string;
   unitAttribute: string;
+  translationKey?: string;
 }
 
 export const AREA_METRICS: MetricDefinition[] = [
-  { name: 'Area', attribute: 'area', unitAttribute: 'areaUnit' },
-  { name: 'Mean', attribute: 'mean', unitAttribute: 'modalityUnit' },
-  { name: 'Max', attribute: 'max', unitAttribute: 'modalityUnit' },
-  { name: 'Min', attribute: 'min', unitAttribute: 'modalityUnit' },
-  { name: 'Std Dev', attribute: 'stdDev', unitAttribute: 'modalityUnit' },
+  {
+    name: 'Area',
+    attribute: 'area',
+    unitAttribute: 'areaUnit',
+    translationKey: 'measurement.area',
+  },
+  {
+    name: 'Mean',
+    attribute: 'mean',
+    unitAttribute: 'modalityUnit',
+    translationKey: 'measurement.average',
+  },
+  {
+    name: 'Max',
+    attribute: 'max',
+    unitAttribute: 'modalityUnit',
+    translationKey: 'measurement.max',
+  },
+  {
+    name: 'Min',
+    attribute: 'min',
+    unitAttribute: 'modalityUnit',
+    translationKey: 'measurement.min',
+  },
+  {
+    name: 'Std Dev',
+    attribute: 'stdDev',
+    unitAttribute: 'modalityUnit',
+    translationKey: 'measurement.standardDeviation',
+  },
 ];
 
 /**
@@ -50,7 +78,8 @@ export function createGetTextLines(
           targetIds,
           metric.name,
           metric.attribute,
-          metric.unitAttribute
+          metric.unitAttribute,
+          metric.translationKey
         )
       );
     }
@@ -95,9 +124,12 @@ export function createMultiResultLine(
   targetIds: string[],
   name: string,
   attribute: string,
-  unitAttribute: string
+  unitAttribute: string,
+  translationKey?: string
 ) {
-  const result = [`${name}:`];
+  const result = [
+    `${translationKey ? translate(translationKey, name) : name}:`,
+  ];
   let lastValue = null;
   let lastUnit = null;
 
@@ -111,7 +143,7 @@ export function createMultiResultLine(
       continue;
     }
     result.push(
-      [csUtils.roundNumber(attributeValue), unitValue]
+      [localizeNumber(attributeValue), localizeUnit(unitValue)]
         .filter((part) => part !== undefined && part !== null && part !== '')
         .join(' ')
     );

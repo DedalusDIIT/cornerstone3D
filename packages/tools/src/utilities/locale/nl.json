@@ -1,25 +1,18 @@
 {
-  "intlNumber": "{{ val, number(useGrouping: always) }}",
-  "area": "A",
-  "average": "gem",
-  "circumference": "P",
-  "diameter": "d",
-  "isotropic": "isotroop",
-  "standardDeviation": "sd",
-  "pix": "pix",
-  "mm": "mm",
-  "mm_prj": "mm (proj)",
-  "mm_est": "mm (proj/schatting)",
-  "mm_approx": "mm (ong)",
-  "mm_man": "mm (man)",
-  "measurement.area": "A",
-  "measurement.mean": "gem",
-  "measurement.max": "Max",
-  "measurement.min": "Min",
-  "measurement.stdDev": "sd",
-  "measurement.radius": "Straal",
-  "measurement.perimeter": "Omtrek",
-  "measurement.length": "L",
-  "measurement.width": "B",
-  "measurement.obliqueNotSupported": "Schuin vlak niet ondersteund"
+  "measurement": {
+    "area": "A",
+    "average": "gem",
+    "circumference": "P",
+    "diameter": "d",
+    "isotropic": "isotroop",
+    "standardDeviation": "sd"
+  },
+  "unit": {
+    "pix": "pix",
+    "mm": "mm",
+    "mm_prj": "mm (proj)",
+    "mm_est": "mm (proj/schatting)",
+    "mm_approx": "mm (ong)",
+    "mm_man": "mm (man)"
+  }
 }
